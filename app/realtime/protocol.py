@@ -22,6 +22,7 @@ Server → client events
 ``state``           {value: "listening"|"thinking"|"speaking"|"idle"}
 ``user.final``      {text}                    what the server heard (server STT)
 ``assistant.say``   {id, text, emotion, proactive: bool}  speak this + animate
+``assistant.audio`` {id, format, audio_b64, words}   neural voice; words = [[ms, text offset]]
 ``tts.interrupt``   {id}                      barge-in: stop speaking NOW
 ``error``           {message}
 ``pong``            {}

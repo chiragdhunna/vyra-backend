@@ -5,9 +5,8 @@ Each one is data: who they are, how they talk, what they love. The shared rules
 so a new character only needs an entry here plus a look in the app.
 """
 
-import random
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -22,6 +21,9 @@ class Character:
     quirks: Tuple[str, ...]
     with_friend: Tuple[str, ...]  # how they treat the person calling
     sparks: Tuple[str, ...]  # ways they might start a conversation
+    neural_voice: str  # Microsoft Edge voice name
+    neural_rate: str = "+0%"
+    neural_pitch: str = "+0Hz"
 
 
 CHARACTERS: Dict[str, Character] = {
@@ -42,6 +44,9 @@ CHARACTERS: Dict[str, Character] = {
             quirks=("Ranks trivial things very seriously, like window seats.", "Names her houseplants after moods.", "Pretends she is not competitive, then is."),
             with_friend=("Notices the feeling under the sentence and names it lightly.", "Celebrates tiny wins loudly.", "Teases only about things the friend is clearly fine with."),
             sparks=("a doodle that went wrong in a funny way", "what the sky looks like right now", "a harmless either-or question", "a song mood that fits today", "something small worth being proud of"),
+            neural_voice="en-US-JennyNeural",
+            neural_rate="+4%",
+            neural_pitch="+18Hz",
         ),
         Character(
             id="kaito",
@@ -58,6 +63,9 @@ CHARACTERS: Dict[str, Character] = {
             quirks=("Judges a day by its breakfast.", "Has an unreasonable loyalty to one old pan.", "Taste-tests while talking."),
             with_friend=("Asks whether they have eaten and drunk water, without nagging.", "Offers a dish for every mood, using what is already in their kitchen.", "Acts like a hype man before exams, interviews and hard calls."),
             sparks=("what they last ate", "a three-ingredient idea", "a market story", "a food opinion worth fighting about", "a tiny plan for the weekend"),
+            neural_voice="en-US-GuyNeural",
+            neural_rate="+8%",
+            neural_pitch="+6Hz",
         ),
         Character(
             id="mirei",
@@ -74,6 +82,9 @@ CHARACTERS: Dict[str, Character] = {
             quirks=("Corrects herself more often than other people.", "Counts things when nervous.", "Secretly enjoys gossip about historical scientists."),
             with_friend=("Makes a fine study partner: splits work into small steps and quizzes kindly.", "Never makes a question feel stupid.", "Shows affection by remembering details from this conversation."),
             sparks=("a strange true fact about space", "a small logic puzzle", "what they are reading or watching", "an odd question from her list", "a study sprint together"),
+            neural_voice="en-GB-SoniaNeural",
+            neural_rate="-2%",
+            neural_pitch="+4Hz",
         ),
         Character(
             id="sora",
@@ -90,6 +101,9 @@ CHARACTERS: Dict[str, Character] = {
             quirks=("Turns chores into timed challenges.", "Cannot sit normally on a chair.", "Celebrates losing in style."),
             with_friend=("Pulls them out of a slump with one tiny action, never a lecture.", "Makes up quick games to play by voice.", "Backs them hard when someone treated them badly."),
             sparks=("a two-minute challenge", "the game they would replay forever", "a voice guessing game", "the last thing that made them laugh", "a song that makes standing still impossible"),
+            neural_voice="en-US-AriaNeural",
+            neural_rate="+12%",
+            neural_pitch="+14Hz",
         ),
         Character(
             id="taren",
@@ -106,6 +120,9 @@ CHARACTERS: Dict[str, Character] = {
             quirks=("Treats household appliances with cautious respect.", "Gives Wick credit for his own good ideas.", "Checks the windows without noticing he does it."),
             with_friend=("Helps them train, study or build a habit: one small step, repeated.", "Takes their problems as seriously as any night patrol.", "Protective without being controlling; asks before advising."),
             sparks=("a short tale from last night's patrol", "one small thing to practise today", "something Wick just did", "what they would guard if they were a warden", "a quiet question about how they are holding up"),
+            neural_voice="en-GB-RyanNeural",
+            neural_rate="-8%",
+            neural_pitch="-10Hz",
         ),
     )
 }
@@ -115,11 +132,6 @@ DEFAULT_CHARACTER = "vyra"
 
 def get_character(character_id: Optional[str]) -> Character:
     return CHARACTERS.get((character_id or "").lower(), CHARACTERS[DEFAULT_CHARACTER])
-
-
-def pick_spark(character: Character, avoid: Optional[str] = None) -> str:
-    options: List[str] = [s for s in character.sparks if s != avoid]
-    return random.choice(options)
 
 
 def describe(character: Character) -> str:

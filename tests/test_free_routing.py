@@ -178,3 +178,30 @@ def test_save_env_value_keeps_other_lines(tmp_path):
     setup_api.save_env_value("KEY", "new", env)
     setup_api.save_env_value("B", "2", env)
     assert env.read_text(encoding="utf-8") == "# note\nA=1\nKEY=new\nB=2\n"
+
+
+@pytest.mark.anyio
+async def test_neural_voice_differs_per_character_and_times_words(monkeypatch):
+    from app.config import Settings
+    from app.realtime import tts
+
+    made = []
+
+    class Communicate:
+        def __init__(self, text, **options):
+            made.append(options["voice"])
+
+        async def stream(self):
+            yield {"type": "WordBoundary", "offset": 1_000_000, "text": "so"}
+            yield {"type": "audio", "data": b"mp3"}
+            yield {"type": "WordBoundary", "offset": 5_000_000, "text": "so"}
+
+    monkeypatch.setattr(tts, "edge_tts", type("E", (), {"Communicate": Communicate}))
+    monkeypatch.setattr(tts, "_EDGE_AVAILABLE", True)
+    settings = Settings(tts_provider="edge", edge_tts_voice="", _env_file=None)
+    for character in CHARACTERS.values():
+        words = []
+        engine = tts.build_tts(settings, character)
+        assert await engine.synthesize("so, so", words) == b"mp3"
+        assert words == [[100, 0], [500, 4]]
+    assert len(set(made)) == 5
