@@ -13,10 +13,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .. import __version__
-from ..characters import CHARACTERS
+from ..characters import CHARACTERS, get_character
 from ..config import get_settings
 from ..conversation import build_messages
-from ..personality import EMOTIONS, EmotionTagFilter, parse_emotion
+from ..personality import EMOTIONS, EmotionTagFilter, clean_spoken, parse_emotion
 from ..providers import ProviderError, get_llm_provider
 from ..schemas import ChatRequest, ChatResponse, ConfigResponse, HealthResponse
 
@@ -76,6 +76,7 @@ async def chat(request: ChatRequest, _: None = Depends(require_api_key)) -> Chat
         logger.error("chat failed: %s", exc)
         raise HTTPException(status_code=502, detail=str(exc))
     text, emotion = parse_emotion(raw)
+    text = clean_spoken(text, get_character(request.character).name)
     return ChatResponse(
         text=text or "…", emotion=emotion, provider=provider.name, model=provider.model
     )

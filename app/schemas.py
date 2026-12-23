@@ -27,7 +27,7 @@ class VisionContext(BaseModel):
 class ChatRequest(BaseModel):
     """Stateless chat: the app owns history and sends the recent window."""
 
-    messages: List[ChatTurn] = Field(default_factory=list, description="Oldest first; last item is the new user message.")
+    messages: List[ChatTurn] = Field(min_length=1, description="Oldest first; last item is the new user message.")
     user_name: Optional[str] = None
     vision: Optional[VisionContext] = None
     character: Optional[str] = None

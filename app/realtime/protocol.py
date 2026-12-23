@@ -12,6 +12,7 @@ Client → server events
 ``vision.state``    {present: bool, smiling: bool}   (on-device ML Kit labels)
 ``user.text``       {text}      final transcript when the CLIENT does STT
 ``tts.state``       {playing: bool}   device TTS started / finished a say-id
+``session.start`` may carry ``history`` [{role, content}] after a reconnect.
 ``mic.state``       {muted: bool}
 ``scene.state``     {activity: str}   what the character is doing on screen
 ``ping``            {}

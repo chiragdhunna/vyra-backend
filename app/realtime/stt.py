@@ -11,6 +11,7 @@ import asyncio
 import logging
 from typing import Optional
 
+from ..characters import CHARACTERS
 from ..config import Settings
 
 logger = logging.getLogger("vyra.stt")
@@ -24,6 +25,17 @@ except Exception:  # pragma: no cover - optional dependency
     _WHISPER_AVAILABLE = False
 
 
+_NAMES = ", ".join(c.name for c in CHARACTERS.values())
+
+
+def is_speech(segment) -> bool:
+    """Whisper invents words for silence and noise, but it knows when it does:
+    real one-word answers score low on ``no_speech_prob``, inventions high."""
+    if segment.no_speech_prob < 0.3:
+        return True
+    return segment.no_speech_prob < 0.6 and segment.avg_logprob > -1.4
+
+
 class SttEngine:
     """Interface: transcribe one PCM16 mono utterance to text."""
 
@@ -31,6 +43,9 @@ class SttEngine:
 
     async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
         raise NotImplementedError
+
+    async def warm_up(self) -> None:
+        """Load anything slow before the first word is spoken."""
 
     async def aclose(self) -> None:
         return None
@@ -68,6 +83,12 @@ class WhisperStt(SttEngine):
                     logger.info("Whisper model ready.")
         return self._model
 
+    async def warm_up(self) -> None:
+        try:
+            await self._ensure_model()
+        except Exception as exc:  # noqa: BLE001 - reported when first used
+            logger.error("Whisper could not load: %s", exc)
+
     async def transcribe(self, pcm: bytes, sample_rate: int) -> str:
         model = await self._ensure_model()
         loop = asyncio.get_event_loop()
@@ -78,10 +99,24 @@ class WhisperStt(SttEngine):
             audio = (
                 np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
             )
+            if sample_rate != 16000 and len(audio):  # whisper only knows 16 kHz
+                points = np.linspace(
+                    0, len(audio) - 1, int(len(audio) * 16000 / sample_rate)
+                )
+                audio = np.interp(points, np.arange(len(audio)), audio).astype(
+                    np.float32
+                )
             segments, _info = m.transcribe(
-                audio, language="en", beam_size=1, vad_filter=False
+                audio,
+                language="en",
+                beam_size=1,
+                vad_filter=False,
+                condition_on_previous_text=False,  # stops runaway repeats
+                hotwords=_NAMES,
             )
-            return " ".join(seg.text.strip() for seg in segments).strip()
+            return " ".join(
+                seg.text.strip() for seg in segments if is_speech(seg)
+            ).strip()
 
         try:
             return await loop.run_in_executor(None, lambda: _run(model))

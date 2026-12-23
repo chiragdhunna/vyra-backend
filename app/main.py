@@ -6,7 +6,9 @@ Run it:
     uvicorn app.main:app --host 0.0.0.0 --port 8000
 """
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +18,7 @@ from .api.routes import router
 from .api.setup import setup_router
 from .api.ws import ws_router
 from .config import get_settings
+from .realtime.stt import build_stt
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,8 +26,19 @@ logging.basicConfig(
 )
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # Load speech recognition now, so the first words are not kept waiting.
+    stt = build_stt(get_settings())
+    warm = asyncio.ensure_future(stt.warm_up()) if stt else None
+    yield
+    if warm:
+        warm.cancel()
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
+        lifespan=lifespan,
         title="vyra-backend",
         version=__version__,
         description=(

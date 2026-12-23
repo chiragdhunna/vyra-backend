@@ -59,9 +59,9 @@ class Settings(BaseSettings):
     # whisper = transcribe streamed mic audio on this machine (needs
     # `pip install -r requirements-stt.txt`). client = the phone does STT and
     # sends text. Anything unavailable falls back to client gracefully.
-    stt_provider: str = "client"  # whisper | client | fake (tests)
+    stt_provider: str = "whisper"  # whisper | client | fake (tests)
     stt_timeout_seconds: float = 20.0  # a wedged native call must never block the session
-    whisper_model: str = "tiny.en"
+    whisper_model: str = "base.en"
     whisper_threads: int = 2
     whisper_device: str = "cpu"  # cpu | cuda | auto (auto can HANG on broken CUDA installs)
     whisper_compute_type: str = "int8"
@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     # Voice-activity detection (energy-based; tuned for a phone on a desk).
     vad_frame_ms: int = 20
     vad_start_ms: int = 100  # sustained voice before we call it speech
-    vad_end_silence_ms: int = 700  # pause length that ends the user's turn
+    vad_end_silence_ms: int = 900  # pause length that ends the user's turn
     vad_min_utterance_ms: int = 300  # discard blips shorter than this
     vad_pre_roll_ms: int = 200  # audio kept from just before speech started
     vad_min_rms: float = 0.010  # absolute floor (0..1 of full scale)
@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # so she doesn't hear the phone's own speaker as an interruption.
     barge_min_ms: int = 300
     barge_noise_multiplier: float = 5.0
+    barge_grace_ms: int = 500  # learn the speaker echo before allowing barge-in
+    echo_tail_seconds: float = 0.35  # ignore the room ringing after we speak
+    vad_max_utterance_ms: int = 25000
 
     # --- Voices (server-side neural TTS) ---
     # edge = Microsoft Edge neural voices (free, no key, natural female

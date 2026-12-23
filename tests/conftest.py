@@ -34,6 +34,8 @@ def make_client(monkeypatch):
             "VAD_MIN_UTTERANCE_MS": "40",
             "VAD_PRE_ROLL_MS": "40",
             "BARGE_MIN_MS": "60",
+            "BARGE_GRACE_MS": "0",
+            "ECHO_TAIL_SECONDS": "0",
             "SPEAK_TIMEOUT_SECONDS": "5",
             "VYRA_API_KEY": "",
         }

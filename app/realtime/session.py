@@ -27,7 +27,7 @@ import logging
 import random
 import re
 import time
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, List, Optional, Tuple
 
 from ..characters import get_character
 from ..config import Settings
@@ -37,6 +37,7 @@ from ..personality import (
     SMILE_INSTRUCTION,
     TIRED_INSTRUCTION,
     WELCOME_BACK_INSTRUCTION,
+    clean_spoken,
     parse_emotion,
 )
 from ..providers.base import LLMProvider, ProviderError
@@ -59,10 +60,7 @@ _FALLBACK_LINE = (
 # Whisper reliably hallucinates these on noise, breaths, and TTS echo tails.
 # A phantom turn is worse than a dropped grunt: it cancels the user's real
 # pending turn and makes Vyra answer things nobody said.
-_NOISE_WORDS = {
-    "you", "the", "uh", "um", "hmm", "mm", "so", "and", "yeah", "okay",
-    "ok", "oh", "bye", "hi", "hey", "thanks", "thank you",
-}
+_NOISE_WORDS = {"the", "uh", "um", "hmm", "mm", "and", "you"}
 _NOISE_PHRASES = {
     "thanks for watching", "thank you for watching",
     "we'll see you in the next one", "see you in the next one",
@@ -82,7 +80,7 @@ def is_noise_transcript(text: str) -> bool:
     words = t.split()
     if len(set(words)) == 1 and len(words) >= 3:  # "and and and and"
         return True
-    if len(words) <= 2 and t in _NOISE_WORDS:
+    if t in _NOISE_WORDS:
         return True
     return False
 
@@ -109,6 +107,7 @@ class RealtimeSession:
         greet: bool = True,
         client_stt: bool = False,
         character_id: Optional[str] = None,
+        earlier: Optional[List[Tuple[str, str]]] = None,
         tts: Optional[TtsEngine] = None,
         sight: Optional[SightEngine] = None,
     ) -> None:
@@ -129,6 +128,12 @@ class RealtimeSession:
         self._greet_enabled = greet and settings.greet_on_connect
 
         self.history = SessionHistory(settings.max_history_turns)
+        # After a dropped connection the phone reminds us what was said.
+        for role, text in earlier or []:
+            if role == "user":
+                self.history.add_user(text)
+            else:
+                self.history.add_assistant(text)
         self.state = protocol.LISTENING
         self.muted = False
 
@@ -143,6 +148,8 @@ class RealtimeSession:
             noise_multiplier=settings.vad_noise_multiplier,
             barge_start_ms=settings.barge_min_ms,
             barge_noise_multiplier=settings.barge_noise_multiplier,
+            barge_grace_ms=settings.barge_grace_ms,
+            max_utterance_ms=settings.vad_max_utterance_ms,
         )
 
         self.vision: Optional[VisionContext] = None
@@ -161,6 +168,13 @@ class RealtimeSession:
         self._last_activity = time.monotonic()
 
         self._think_task: Optional[asyncio.Task] = None
+        self._utterances: "asyncio.Queue[bytes]" = asyncio.Queue(maxsize=4)
+        self._hearing_task: Optional[asyncio.Task] = None
+        self._transcribing = False
+        self._last_audio = 0.0
+        self._deaf_until = 0.0
+        self._spoken = ""
+        self._last_spoke_at = 0.0
         self._speak_timeout_task: Optional[asyncio.Task] = None
         self._companion_task: Optional[asyncio.Task] = None
         self._closed = False
@@ -183,10 +197,17 @@ class RealtimeSession:
         )
         await self._set_state(protocol.LISTENING)
         self._companion_task = asyncio.ensure_future(self._companion_loop())
+        if self._stt is not None:
+            self._hearing_task = asyncio.ensure_future(self._hearing_loop())
 
     async def close(self) -> None:
         self._closed = True
-        for task in (self._think_task, self._speak_timeout_task, self._companion_task):
+        for task in (
+            self._think_task,
+            self._speak_timeout_task,
+            self._companion_task,
+            self._hearing_task,
+        ):
             if task is not None:
                 task.cancel()
 
@@ -196,15 +217,49 @@ class RealtimeSession:
     async def on_audio(self, pcm: bytes) -> None:
         if self.muted or self._stt is None:
             return
+        now = time.monotonic()
+        if self._last_audio and now - self._last_audio > 2.0:
+            self._vad.reset()  # the stream stopped mid-word and came back
+        self._last_audio = now
+        if now < self._deaf_until:
+            return  # the tail of our own voice, still ringing in the room
         for kind, payload in self._vad.feed(pcm):
             if kind == SPEECH_START:
                 await self._on_speech_start()
             elif kind == SPEECH_END:
-                await self._on_utterance(payload)
+                # Transcribing takes about a second. Doing it here would hold
+                # up everything else the phone is saying meanwhile.
+                if self._utterances.full():
+                    self._utterances.get_nowait()
+                self._utterances.put_nowait(payload)
+
+    async def _hearing_loop(self) -> None:
+        while not self._closed:
+            pcm = await self._utterances.get()
+            self._transcribing = True
+            try:
+                heard = await self._on_utterance(pcm)
+                if not heard:
+                    await self._resume_if_unanswered()
+            except Exception:  # noqa: BLE001 - one bad utterance, keep listening
+                logger.exception("could not handle an utterance")
+            finally:
+                self._transcribing = False
+
+    async def _resume_if_unanswered(self) -> None:
+        """A cough while we were thinking cancelled the reply. Pick it up."""
+        if (
+            self.history.awaiting_reply
+            and self.state == protocol.LISTENING
+            and not self._vad.in_speech
+            and self._utterances.empty()
+        ):
+            self._cancel_think()
+            self._think_task = asyncio.ensure_future(self._think())
 
     async def on_user_text(self, text: str) -> None:
         """Final transcript from the phone (client-STT mode) or typed text."""
-        text = text.strip()
+        text = text.strip()[:2000]
         if text:
             await self._handle_user_final(text)
 
@@ -300,12 +355,21 @@ class RealtimeSession:
 
     async def on_tts_state(self, playing: bool) -> None:
         if playing:
-            self._restart_speak_timeout()
+            if self.state == protocol.SPEAKING:
+                # Sound starts now, not when we sent the words. Until it does
+                # there is no echo, so they can still cut in freely.
+                self._vad.set_barge_mode(True)
+                self._vad.expect_echo()
+                self._restart_speak_timeout()
         else:
+            if self.state == protocol.SPEAKING and self._stt is not None:
+                self._deaf_until = time.monotonic() + self._settings.echo_tail_seconds
+                self._vad.reset()
             await self._end_speaking()
 
     async def on_mic_state(self, muted: bool) -> None:
         self.muted = muted
+        self._vad.reset()
         if muted:
             await self._set_state(protocol.IDLE)
         else:
@@ -325,9 +389,10 @@ class RealtimeSession:
             self._cancel_think()
             await self._set_state(protocol.LISTENING)
 
-    async def _on_utterance(self, pcm: bytes) -> None:
+    async def _on_utterance(self, pcm: bytes) -> bool:
+        """Returns whether anything was actually said."""
         if self._stt is None:
-            return
+            return False
         try:
             # A wedged native call (e.g. a broken CUDA runtime) must never
             # freeze the session's receive loop — that's how orphan sessions
@@ -341,24 +406,38 @@ class RealtimeSession:
                 "STT timed out after %.0fs — check WHISPER_DEVICE (cpu is "
                 "the safe choice)", self._settings.stt_timeout_seconds,
             )
-            return
+            return False
         except Exception as exc:  # noqa: BLE001 - STT must never kill a session
             logger.error("STT failed: %s", exc)
             await self._send(protocol.event("error", message=f"STT failed: {exc}"))
-            return
+            return False
         text = text.strip()
         if not text:
             logger.info(
                 "utterance (%.1fs audio) transcribed to empty text — ignored",
                 len(pcm) / 2 / self._sample_rate,
             )
-            return
+            return False
         if is_noise_transcript(text):
             logger.info("ignored noise transcript: %r", text)
-            return
+            return False
+        if self._sounds_like_me(text):
+            logger.info("ignored my own echo")
+            return False
         logger.info("heard (%.1fs): %r", len(pcm) / 2 / self._sample_rate, text)
         await self._send(protocol.event("user.final", text=text))
         await self._handle_user_final(text)
+        return True
+
+    def _sounds_like_me(self, text: str) -> bool:
+        """The mic sometimes catches our own last line from the speaker."""
+        if time.monotonic() - self._last_spoke_at > 4.0:
+            return False
+        heard = re.findall(r"[\w']+", text.lower())
+        said = set(re.findall(r"[\w']+", self._spoken.lower()))
+        if len(heard) < 4:
+            return False
+        return sum(word in said for word in heard) / len(heard) >= 0.8
 
     async def _handle_user_final(self, text: str) -> None:
         self._nudges = 0
@@ -401,8 +480,13 @@ class RealtimeSession:
             await self._send(protocol.event("error", message=str(exc)))
             await self._say(_FALLBACK_LINE, "sad", remember=False)
             return
+        except Exception:  # noqa: BLE001 - never leave them staring into space
+            logger.exception("thinking failed unexpectedly")
+            await self._say(_FALLBACK_LINE, "sad", remember=False)
+            return
         logger.info("llm raw (%d chars): %r", len(raw), raw[:160])
         text, emotion = parse_emotion(raw)
+        text = clean_spoken(text, self._character.name)
         if not text:
             logger.warning(
                 "LLM reply parsed to empty text (raw was %r) — asking to repeat",
@@ -427,9 +511,9 @@ class RealtimeSession:
         if remember:
             self.history.add_assistant(text)
         self._say_id += 1
+        self._spoken = text
         self._last_activity = time.monotonic()
         await self._set_state(protocol.SPEAKING)
-        self._vad.set_barge_mode(True)
         await self._send(
             protocol.event(
                 "assistant.say",
@@ -479,6 +563,7 @@ class RealtimeSession:
         self._vad.set_barge_mode(False)
         self._last_activity = time.monotonic()
         if self.state == protocol.SPEAKING:
+            self._last_spoke_at = time.monotonic()
             await self._set_state(
                 protocol.IDLE if self.muted else protocol.LISTENING
             )
@@ -488,7 +573,10 @@ class RealtimeSession:
             self._speak_timeout_task.cancel()
 
         async def _timeout() -> None:
-            await asyncio.sleep(self._settings.speak_timeout_seconds)
+            # A long story takes longer to say than a quick answer.
+            await asyncio.sleep(
+                max(self._settings.speak_timeout_seconds, len(self._spoken) / 9 + 12)
+            )
             logger.warning("speak timeout — phone never reported TTS finish")
             await self._end_speaking()
 
@@ -509,6 +597,10 @@ class RealtimeSession:
                 if self.muted or self.state != protocol.LISTENING:
                     continue
                 if self._vad.in_speech:
+                    if time.monotonic() - self._last_audio < 2.0:
+                        continue
+                    self._vad.reset()  # the mic went away mid-sentence
+                if self._transcribing or not self._utterances.empty():
                     continue
                 now = time.monotonic()
                 if (

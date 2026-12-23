@@ -39,6 +39,8 @@ class VadStream:
         noise_multiplier: float = 3.0,
         barge_start_ms: int = 300,
         barge_noise_multiplier: float = 5.0,
+        barge_grace_ms: int = 500,
+        max_utterance_ms: int = 25000,
     ) -> None:
         self.sample_rate = sample_rate
         self.frame_bytes = int(sample_rate * frame_ms / 1000) * 2
@@ -51,6 +53,11 @@ class VadStream:
         self._mult = noise_multiplier
         self._barge_start_frames = max(1, barge_start_ms // frame_ms)
         self._barge_mult = barge_noise_multiplier
+
+        self._grace_frames = max(0, barge_grace_ms // frame_ms)
+        self._max_utt_frames = max(1, max_utterance_ms // frame_ms)
+        self._grace_left = 0
+        self._echo = 0.0  # how loud the phone's own speaker is in its mic
 
         self._buffer = b""
         self._noise = 0.006  # EMA noise floor, full-scale fraction
@@ -73,6 +80,22 @@ class VadStream:
                 self._in_speech = False
                 self._silence_run = 0
                 self._utterance = []
+                self.expect_echo()
+
+    def expect_echo(self) -> None:
+        """Their voice is starting: spend a moment learning how it sounds here.
+
+        Whatever the mic hears first is the speaker, not the user, so it sets
+        the level a real interruption has to beat.
+        """
+        self._grace_left = self._grace_frames
+        self._echo = 0.0
+        self._voiced_run = 0
+
+    def reset(self) -> None:
+        """Forget anything half-heard (mic muted, stream stopped)."""
+        self._buffer = b""
+        self._reset_speech()
 
     @property
     def in_speech(self) -> bool:
@@ -96,6 +119,16 @@ class VadStream:
         )
         mult = self._barge_mult if self._barge_mode else self._mult
         threshold = max(self._min_rms, self._noise * mult)
+        if self._barge_mode and not self._in_speech:
+            if self._grace_left > 0:
+                self._grace_left -= 1
+                self._echo = max(self._echo, rms)
+                self._push_recent(frame)
+                return events
+            threshold = max(threshold, self._echo * 1.6)
+            if rms < threshold:
+                # Follow the speaker's level as it rises and falls.
+                self._echo = max(self._echo * 0.995, rms)
         voiced = rms >= threshold
 
         if not self._in_speech:
@@ -103,8 +136,10 @@ class VadStream:
                 self._voiced_run += 1
             else:
                 self._voiced_run = 0
-                # Only quiet frames teach the noise floor.
-                self._noise = 0.95 * self._noise + 0.05 * rms
+                # Only quiet frames teach the noise floor, and never the
+                # sound of our own voice.
+                if not self._barge_mode:
+                    self._noise = 0.95 * self._noise + 0.05 * rms
             self._push_recent(frame)
             if self._voiced_run >= start_frames:
                 self._in_speech = True
@@ -117,12 +152,17 @@ class VadStream:
                 self._silence_run = 0
             else:
                 self._silence_run += 1
-                if self._silence_run >= self._end_frames:
-                    utterance = b"".join(self._utterance)
-                    voiced_frames = len(self._utterance) - self._silence_run
-                    self._reset_speech()
-                    if voiced_frames >= self._min_utt_frames:
-                        events.append((SPEECH_END, utterance))
+            # A fan or a TV can look like endless speech; cut it off.
+            too_long = len(self._utterance) >= self._max_utt_frames
+            if too_long and self._silence_run == 0:
+                # Treat this level as the room's new normal.
+                self._noise = max(self._noise, rms / self._mult)
+            if self._silence_run >= self._end_frames or too_long:
+                utterance = b"".join(self._utterance)
+                voiced_frames = len(self._utterance) - self._silence_run
+                self._reset_speech()
+                if voiced_frames >= self._min_utt_frames:
+                    events.append((SPEECH_END, utterance))
         return events
 
     def _push_recent(self, frame: bytes) -> None:

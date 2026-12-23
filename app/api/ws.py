@@ -19,6 +19,25 @@ logger = logging.getLogger("vyra.ws")
 ws_router = APIRouter()
 
 
+def _number(value, default: float, low: float, high: float) -> float:
+    """Phones send odd things; a bad number must not end the call."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(high, max(low, number)) if number == number else default
+
+
+def _earlier_turns(raw) -> list:
+    turns = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+            text = str(item.get("content") or "").strip()[:2000]
+            if text:
+                turns.append((item["role"], text))
+    return turns[-24:]
+
+
 @ws_router.websocket("/realtime")
 async def realtime(ws: WebSocket) -> None:
     settings = get_settings()
@@ -64,13 +83,14 @@ async def realtime(ws: WebSocket) -> None:
         settings=settings,
         provider=get_llm_provider(),
         stt=build_stt(settings),
-        tts=build_tts(settings, get_character(start.get("character"))),
+        tts=build_tts(settings, get_character(str(start.get("character") or ""))),
         sight=build_sight(settings),
-        user_name=start.get("user_name") or None,
-        sample_rate=int(start.get("sample_rate") or 16000),
+        user_name=str(start.get("user_name") or "").strip()[:60] or None,
+        sample_rate=int(_number(start.get("sample_rate"), 16000, 8000, 48000)),
         greet=bool(start.get("greet", True)),
         client_stt=bool(start.get("client_stt", False)),
-        character_id=start.get("character") or None,
+        character_id=str(start.get("character") or "") or None,
+        earlier=_earlier_turns(start.get("history")),
     )
     await session.start()
 
@@ -89,15 +109,17 @@ async def realtime(ws: WebSocket) -> None:
                 event = json.loads(text)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(event, dict):
+                continue
             kind = event.get("type")
             if kind == "user.text":
-                await session.on_user_text(str(event.get("text", "")))
+                await session.on_user_text(str(event.get("text") or ""))
             elif kind == "vision.state":
                 await session.on_vision(
                     VisionContext(
                         present=bool(event.get("present", False)),
                         smiling=bool(event.get("smiling", False)),
-                        eyes_open=float(event.get("eyes_open", 1.0)),
+                        eyes_open=_number(event.get("eyes_open"), 1.0, 0.0, 1.0),
                     )
                 )
             elif kind == "vision.frame":

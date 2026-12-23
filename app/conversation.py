@@ -88,10 +88,18 @@ class SessionHistory:
         self._turns: Deque[ChatTurn] = deque(maxlen=max(2, max_turns))
 
     def add_user(self, text: str) -> None:
+        # Carrying on after a pause is one thought, and some models refuse
+        # two user messages in a row.
+        if self._turns and self._turns[-1].role == "user":
+            text = f"{self._turns.pop().content} {text}"
         self._turns.append(ChatTurn(role="user", content=text))
 
     def add_assistant(self, text: str) -> None:
         self._turns.append(ChatTurn(role="assistant", content=text))
+
+    @property
+    def awaiting_reply(self) -> bool:
+        return bool(self._turns) and self._turns[-1].role == "user"
 
     @property
     def turns(self) -> List[ChatTurn]:

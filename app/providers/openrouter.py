@@ -24,6 +24,7 @@ logger = logging.getLogger("vyra.openrouter")
 BASE_URL = "https://openrouter.ai/api/v1"
 FREE_ROUTER = "openrouter/free"
 _CATALOGUE_TTL = 6 * 3600
+_REPLY_BUDGET = 25.0  # seconds; past this another brain should have a go
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 # Not conversation models, whatever their price.
@@ -88,7 +89,7 @@ class OpenRouterProvider(LLMProvider):
         api_key: str,
         model: str = "",
         temperature: float = 0.9,
-        timeout: float = 25.0,
+        timeout: float = 12.0,
         max_tokens: int = 220,
         client: Optional[httpx.AsyncClient] = None,
     ) -> None:
@@ -161,7 +162,10 @@ class OpenRouterProvider(LLMProvider):
 
     async def chat(self, messages: List[Message]) -> str:
         last_error = "no free model is available"
+        deadline = time.monotonic() + _REPLY_BUDGET
         for model in await self.candidates():
+            if time.monotonic() > deadline:
+                break
             try:
                 response = await self._post(model, messages)
                 if response.status_code != 200:

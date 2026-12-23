@@ -119,6 +119,18 @@ TIRED_INSTRUCTION = (
 _EMOTION_TAG = re.compile(r"\[\s*emotion\s*:\s*([a-zA-Z]+)\s*\]", re.IGNORECASE)
 
 
+_LOOSE_TAG = re.compile(
+    r"(?:[\[(]\s*emotion\s*[:=]\s*([a-zA-Z]+)\s*[\])]?|[\[(]([a-zA-Z]+)[\])])\s*$",
+    re.IGNORECASE,
+)
+_THOUGHTS = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+_STAGE_DIRECTION = re.compile(r"(?<![\w*])\*(?![\s*])[^*\n]{0,80}(?<!\s)\*(?![\w*])")
+_MARKDOWN = re.compile(r"\*\*|__|`+|^\s{0,3}#{1,6}\s+|^\s*[-*]\s+", re.MULTILINE)
+_EMOJI = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2190-\u21FF\u2B00-\u2BFF\uFE0F\u200D]"
+)
+
+
 def parse_emotion(raw: str) -> Tuple[str, str]:
     """Strip all ``[emotion: X]`` tags from ``raw``.
 
@@ -131,7 +143,31 @@ def parse_emotion(raw: str) -> Tuple[str, str]:
         if candidate in EMOTIONS:
             emotion = candidate
     text = _EMOTION_TAG.sub("", raw).strip()
+    if emotion == "neutral":
+        # Small models fumble the format: "[happy]", "(emotion: sad)", or a
+        # tag cut off at the end.
+        loose = _LOOSE_TAG.search(text)
+        if loose:
+            candidate = (loose.group(1) or loose.group(2)).lower()
+            if candidate in EMOTIONS:
+                emotion = candidate
+                text = text[: loose.start()].strip()
     return text, emotion
+
+
+def clean_spoken(text: str, name: str = "") -> str:
+    """Remove what should never be read aloud: thoughts, stage directions,
+    markdown, emoji, and a script-style "Name:" at the start."""
+    text = _THOUGHTS.sub(" ", text)
+    text = _STAGE_DIRECTION.sub(" ", text)
+    text = _MARKDOWN.sub("", text)
+    text = _EMOJI.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if name:
+        text = re.sub(rf"^{re.escape(name)}\s*:\s*", "", text, flags=re.IGNORECASE)
+    if len(text) > 1 and text[0] in "\"\u201c" and text[-1] in "\"\u201d":
+        text = text[1:-1].strip()
+    return text
 
 
 class EmotionTagFilter:

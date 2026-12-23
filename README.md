@@ -108,7 +108,7 @@ To use a single provider, set `AI_PROVIDER` to `openrouter`, `ollama`, `gemini`,
 
 #### Keeping the PC responsive
 
-The phone does speech recognition by default (`STT_PROVIDER=client`). `STT_PROVIDER=whisper` moves it here and lets you interrupt by voice, using two CPU threads. `run.bat` starts the server at below-normal priority.
+The phone streams its mic continuously and Whisper (`base.en`) transcribes it here, on two CPU threads, for about a second after each sentence. That keeps the mic steadily open and lets you interrupt by voice. `STT_PROVIDER=client` moves recognition to the phone instead, but Android's recognizer stops and restarts between sentences. `run.bat` starts the server at below-normal priority.
 
 #### Characters
 

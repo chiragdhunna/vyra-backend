@@ -33,6 +33,7 @@ def make_vad(**overrides) -> VadStream:
         noise_multiplier=3.0,
         barge_start_ms=300,
         barge_noise_multiplier=5.0,
+        barge_grace_ms=0,
     )
     params.update(overrides)
     return VadStream(**params)
