@@ -10,7 +10,7 @@ from typing import AsyncIterator, List, Optional
 
 import httpx
 
-from .base import LLMProvider, Message, ProviderError
+from .base import LLMProvider, Message, ProviderError, wire_messages
 
 
 class OpenAICompatProvider(LLMProvider):
@@ -37,7 +37,7 @@ class OpenAICompatProvider(LLMProvider):
     def _payload(self, messages: List[Message], stream: bool) -> dict:
         return {
             "model": self.model,
-            "messages": messages,
+            "messages": wire_messages(messages),
             "temperature": self._temperature,
             "stream": stream,
         }

@@ -8,13 +8,16 @@ endpoints (history arrives with the request) and realtime sessions
 from collections import deque
 from typing import Deque, List, Optional
 
-from .personality import VYRA_SYSTEM_PROMPT
+from .characters import get_character
+from .personality import compact_prompt, system_prompt
 from .providers.base import Message
 from .schemas import ChatTurn, VisionContext
 
 
 def context_note(
-    user_name: Optional[str] = None, vision: Optional[VisionContext] = None
+    user_name: Optional[str] = None,
+    vision: Optional[VisionContext] = None,
+    activity: Optional[str] = None,
 ) -> str:
     """A short situational note appended to the system prompt."""
     lines = []
@@ -27,6 +30,8 @@ def context_note(
             lines.append("Camera sense: your friend is here right now.")
         else:
             lines.append("Camera sense: you can't see your friend at the moment.")
+    if activity:
+        lines.append(f"In your room right now you are {activity}.")
     return "\n".join(lines)
 
 
@@ -36,12 +41,16 @@ def build_messages(
     vision: Optional[VisionContext] = None,
     max_history_turns: int = 24,
     extra_instruction: Optional[str] = None,
+    character_id: Optional[str] = None,
+    activity: Optional[str] = None,
 ) -> List[Message]:
     """Assemble the provider payload from history + context."""
-    system = VYRA_SYSTEM_PROMPT
-    note = context_note(user_name, vision)
+    character = get_character(character_id)
+    system, compact = system_prompt(character), compact_prompt(character)
+    note = context_note(user_name, vision, activity)
     if note:
         system = f"{system}\nContext:\n{note}"
+        compact = f"{compact}\n{note}"
 
     window = turns[-max_history_turns:] if max_history_turns > 0 else turns
 
@@ -53,8 +62,11 @@ def build_messages(
     # becomes the sole user-role message instead, which reliably generates.
     if extra_instruction and window:
         system = f"{system}\n\nRight now:\n{extra_instruction}"
+        compact = f"{compact}\n{extra_instruction}"
 
-    messages: List[Message] = [{"role": "system", "content": system}]
+    messages: List[Message] = [
+        {"role": "system", "content": system, "compact": compact}
+    ]
     for turn in window:
         messages.append({"role": turn.role, "content": turn.content})
     if extra_instruction and not window:

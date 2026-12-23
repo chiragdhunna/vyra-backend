@@ -27,6 +27,7 @@ import re
 import time
 from typing import Awaitable, Callable, Optional
 
+from ..characters import get_character, pick_spark
 from ..config import Settings
 from ..conversation import SessionHistory, build_messages
 from ..personality import (
@@ -103,12 +104,16 @@ class RealtimeSession:
         sample_rate: int = 16000,
         greet: bool = True,
         client_stt: bool = False,
+        character_id: Optional[str] = None,
     ) -> None:
         self._send = send
         self._settings = settings
         self._provider = provider
         self._stt = None if client_stt else stt
         self._user_name = user_name
+        self._character = get_character(character_id)
+        self._activity = ""
+        self._last_spark: Optional[str] = None
         self._sample_rate = sample_rate
         self._greet_enabled = greet and settings.greet_on_connect
 
@@ -185,6 +190,10 @@ class RealtimeSession:
         text = text.strip()
         if text:
             await self._handle_user_final(text)
+
+    def on_scene(self, activity: str) -> None:
+        """What the character is visibly doing in the app's room."""
+        self._activity = " ".join(activity.split())[:80]
 
     async def on_vision(self, vision: VisionContext) -> None:
         was_present = self.vision.present if self.vision else False
@@ -338,6 +347,8 @@ class RealtimeSession:
             vision=self.vision,
             max_history_turns=self._settings.max_history_turns,
             extra_instruction=extra_instruction,
+            character_id=self._character.id,
+            activity=self._activity or None,
         )
         try:
             raw = await self._provider.chat(messages)
@@ -476,7 +487,13 @@ class RealtimeSession:
                     >= self._settings.proactive_idle_seconds
                 ):
                     self._nudges += 1
-                    await self._say_instruction(PROACTIVE_INSTRUCTION, proactive=True)
+                    spark = pick_spark(self._character, self._last_spark)
+                    self._last_spark = spark
+                    await self._say_instruction(
+                        f"{PROACTIVE_INSTRUCTION} If nothing earlier fits, "
+                        f"start from this: {spark}.",
+                        proactive=True,
+                    )
         except asyncio.CancelledError:
             pass
 

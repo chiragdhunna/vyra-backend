@@ -30,6 +30,7 @@ class ChatRequest(BaseModel):
     messages: List[ChatTurn] = Field(default_factory=list, description="Oldest first; last item is the new user message.")
     user_name: Optional[str] = None
     vision: Optional[VisionContext] = None
+    character: Optional[str] = None
 
 
 class ChatResponse(BaseModel):

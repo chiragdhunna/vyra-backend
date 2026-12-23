@@ -11,7 +11,7 @@ from typing import AsyncIterator, List, Optional
 
 import httpx
 
-from .base import LLMProvider, Message, ProviderError
+from .base import LLMProvider, Message, ProviderError, wire_messages
 
 # Reasoning models (qwen3, deepseek-r1, ...) may wrap chain-of-thought in
 # <think> blocks inside content; that must never reach the voice pipeline.
@@ -27,10 +27,21 @@ class OllamaProvider(LLMProvider):
         model: str,
         temperature: float = 0.9,
         timeout: float = 120.0,
+        num_ctx: int = 2048,
+        num_thread: int = 0,
+        keep_alive: str = "2m",
+        max_tokens: int = 160,
         client: Optional[httpx.AsyncClient] = None,
     ) -> None:
         self.model = model
-        self._temperature = temperature
+        self._options = {
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+            "num_predict": max_tokens,
+        }
+        if num_thread > 0:
+            self._options["num_thread"] = num_thread
+        self._keep_alive = keep_alive
         self._client = client or httpx.AsyncClient(
             base_url=host.rstrip("/"), timeout=timeout
         )
@@ -38,9 +49,11 @@ class OllamaProvider(LLMProvider):
     def _payload(self, messages: List[Message], stream: bool) -> dict:
         return {
             "model": self.model,
-            "messages": messages,
+            "messages": wire_messages(messages, compact=True),
             "stream": stream,
-            "options": {"temperature": self._temperature},
+            "options": self._options,
+            "keep_alive": self._keep_alive,  # hand the memory back soon
+            "think": False,
         }
 
     async def chat(self, messages: List[Message]) -> str:

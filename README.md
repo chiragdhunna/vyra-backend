@@ -56,15 +56,25 @@ curl -X POST http://localhost:8000/chat -H 'content-type: application/json' \
   -d '{"messages":[{"role":"user","content":"hey vyra!"}]}'
 ```
 
-### Pick a brain (`.env`)
+### Free by default
 
-| Mode | Set | Needs |
-| --- | --- | --- |
-| **Local / private** | `AI_PROVIDER=ollama` | [Ollama](https://ollama.com) + `ollama pull llama3.1` |
-| **Google Gemini** | `AI_PROVIDER=gemini` + `GEMINI_API_KEY` | [AI Studio key](https://aistudio.google.com/app/apikey) |
-| **OpenAI** | `AI_PROVIDER=openai` + `OPENAI_API_KEY` | OpenAI key |
-| **LM Studio / Groq / vLLM…** | `AI_PROVIDER=openai` + `OPENAI_BASE_URL` | any OpenAI-compatible server |
-| **Nothing (demo)** | `AI_PROVIDER=echo` | — |
+`AI_PROVIDER=auto` tries, in order:
+
+1. **OpenRouter free models.** No load on this PC. On first start the backend opens `http://localhost:8000/setup`; approve once and the key is saved to `.env`. Free models are read from OpenRouter's live list, ranked, and rotated when one is busy. Every request is capped at a price of zero.
+2. **A small Ollama model** (`qwen3:0.6b`, about 0.5 GB), if [Ollama](https://ollama.com) is running: `ollama pull qwen3:0.6b`.
+3. **Gemini**, only if `GEMINI_API_KEY` is set. Turn off with `GEMINI_FALLBACK=false`. Keep billing disabled on that Google project to stay free.
+
+OpenRouter's free tier allows 20 requests a minute and 50 a day (1000 a day once an account has ever bought 10 credits).
+
+To use a single provider, set `AI_PROVIDER` to `openrouter`, `ollama`, `gemini`, `openai` or `echo`.
+
+### Keeping the PC responsive
+
+The phone does speech recognition by default (`STT_PROVIDER=client`). `STT_PROVIDER=whisper` moves it here and lets you interrupt by voice, using two CPU threads. `run.bat` starts the server at below-normal priority.
+
+### Characters
+
+Vyra, Kaito, Mirei, Sora and Taren live in [`app/characters.py`](app/characters.py); shared conversation rules are in [`app/personality.py`](app/personality.py). Clients pick one with `character` in `/chat` or `session.start`.
 
 ### Connect the phone
 

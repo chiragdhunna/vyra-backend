@@ -13,6 +13,7 @@ Client → server events
 ``user.text``       {text}      final transcript when the CLIENT does STT
 ``tts.state``       {playing: bool}   device TTS started / finished a say-id
 ``mic.state``       {muted: bool}
+``scene.state``     {activity: str}   what the character is doing on screen
 ``ping``            {}
 
 Server → client events

@@ -11,6 +11,21 @@ from typing import AsyncIterator, Dict, List
 Message = Dict[str, str]
 
 
+def wire_messages(messages: List[Message], compact: bool = False) -> List[Message]:
+    """Messages as sent to a model.
+
+    A system message may carry a shorter ``compact`` twin: small local models
+    get that one, because a long prompt is the slowest thing you can ask of a CPU.
+    """
+    return [
+        {
+            "role": m["role"],
+            "content": m.get("compact", m["content"]) if compact else m["content"],
+        }
+        for m in messages
+    ]
+
+
 class ProviderError(RuntimeError):
     """Raised when a provider call fails (network, auth, bad response)."""
 

@@ -65,6 +65,7 @@ async def realtime(ws: WebSocket) -> None:
         sample_rate=int(start.get("sample_rate") or 16000),
         greet=bool(start.get("greet", True)),
         client_stt=bool(start.get("client_stt", False)),
+        character_id=start.get("character") or None,
     )
     await session.start()
 
@@ -98,6 +99,8 @@ async def realtime(ws: WebSocket) -> None:
                 await session.on_tts_state(bool(event.get("playing", False)))
             elif kind == "mic.state":
                 await session.on_mic_state(bool(event.get("muted", False)))
+            elif kind == "scene.state":
+                session.on_scene(str(event.get("activity", "")))
             elif kind == "ping":
                 await ws.send_json({"type": "pong"})
     except WebSocketDisconnect:

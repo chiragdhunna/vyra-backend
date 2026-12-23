@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 
 from .. import __version__
+from ..characters import CHARACTERS
 from ..config import get_settings
 from ..conversation import build_messages
 from ..personality import EMOTIONS, EmotionTagFilter, parse_emotion
@@ -51,6 +52,13 @@ async def config(_: None = Depends(require_api_key)) -> ConfigResponse:
     )
 
 
+@router.get("/characters")
+async def characters(_: None = Depends(require_api_key)) -> list:
+    return [
+        {"id": c.id, "name": c.name, "tagline": c.tagline} for c in CHARACTERS.values()
+    ]
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest, _: None = Depends(require_api_key)) -> ChatResponse:
     settings = get_settings()
@@ -60,6 +68,7 @@ async def chat(request: ChatRequest, _: None = Depends(require_api_key)) -> Chat
         user_name=request.user_name,
         vision=request.vision,
         max_history_turns=settings.max_history_turns,
+        character_id=request.character,
     )
     try:
         raw = await provider.chat(messages)
@@ -86,6 +95,7 @@ async def chat_stream(request: ChatRequest, _: None = Depends(require_api_key)):
         user_name=request.user_name,
         vision=request.vision,
         max_history_turns=settings.max_history_turns,
+        character_id=request.character,
     )
 
     async def gen():

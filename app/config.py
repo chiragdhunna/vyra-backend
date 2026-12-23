@@ -1,9 +1,9 @@
 """Environment-driven configuration.
 
 Everything the backend does is steered from `.env` (see `.env.example`).
-The headline switch is ``AI_PROVIDER`` — flip it between ``ollama`` (local
-model on this machine) and ``gemini`` / ``openai`` (cloud) without touching
-code. ``openai`` is OpenAI-API-*compatible*: point ``OPENAI_BASE_URL`` at
+The headline switch is ``AI_PROVIDER`` — flip it between ``auto`` (free
+OpenRouter models, then a small local one) or a single named provider without
+touching code. ``openai`` is OpenAI-API-*compatible*: point ``OPENAI_BASE_URL`` at
 LM Studio, Groq, Together, etc. and it works the same way.
 """
 
@@ -26,17 +26,27 @@ class Settings(BaseSettings):
     vyra_api_key: str = ""
 
     # --- LLM provider switch ---
-    ai_provider: str = "ollama"  # ollama | gemini | openai | echo
+    ai_provider: str = "auto"  # auto | openrouter | ollama | gemini | openai | echo
     llm_temperature: float = 0.9
     llm_timeout_seconds: float = 120.0  # first token on CPU Ollama can be slow
-    max_history_turns: int = 24  # user+assistant messages kept per request
+    llm_max_tokens: int = 220  # replies are spoken, so short is right
+    max_history_turns: int = 16  # user+assistant messages kept per request
+
+    # OpenRouter: free models only. Connect at /setup; blank model = auto-pick.
+    openrouter_api_key: str = ""
+    openrouter_model: str = ""
+    open_setup_in_browser: bool = True
 
     # Ollama (local model on this machine)
     ollama_host: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1"
+    ollama_model: str = "qwen3:0.6b"  # ~0.5 GB; llama3.1 needs ~5 GB
+    ollama_num_ctx: int = 2048
+    ollama_num_thread: int = 3  # leave cores free for everything else
+    ollama_keep_alive: str = "2m"
 
     # Google Gemini (cloud)
     gemini_api_key: str = ""
+    gemini_fallback: bool = True  # auto mode: last resort when a key exists
     gemini_model: str = "gemini-2.5-flash"
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -49,9 +59,10 @@ class Settings(BaseSettings):
     # whisper = transcribe streamed mic audio on this machine (needs
     # `pip install -r requirements-stt.txt`). client = the phone does STT and
     # sends text. Anything unavailable falls back to client gracefully.
-    stt_provider: str = "whisper"  # whisper | client | fake (tests)
+    stt_provider: str = "client"  # whisper | client | fake (tests)
     stt_timeout_seconds: float = 20.0  # a wedged native call must never block the session
-    whisper_model: str = "base.en"
+    whisper_model: str = "tiny.en"
+    whisper_threads: int = 2
     whisper_device: str = "cpu"  # cpu | cuda | auto (auto can HANG on broken CUDA installs)
     whisper_compute_type: str = "int8"
 
@@ -82,8 +93,8 @@ class Settings(BaseSettings):
     # --- Companion behaviour ---
     greet_on_connect: bool = True
     greeting_delay_seconds: float = 3.0
-    proactive_idle_seconds: float = 75.0
-    proactive_max_nudges: int = 3
+    proactive_idle_seconds: float = 90.0
+    proactive_max_nudges: int = 2  # each one spends a free request
     speak_timeout_seconds: float = 30.0  # safety if the phone never reports TTS end
 
     @property

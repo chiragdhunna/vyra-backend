@@ -39,7 +39,8 @@ class SttEngine:
 class WhisperStt(SttEngine):
     name = "whisper"
 
-    def __init__(self, model: str, device: str = "auto", compute_type: str = "int8") -> None:
+    def __init__(self, model: str, device: str = "auto", compute_type: str = "int8", threads: int = 2) -> None:
+        self._threads = threads
         self._model_name = model
         self._device = device
         self._compute_type = compute_type
@@ -61,6 +62,7 @@ class WhisperStt(SttEngine):
                             self._model_name,
                             device=self._device,
                             compute_type=self._compute_type,
+                            cpu_threads=self._threads,
                         ),
                     )
                     logger.info("Whisper model ready.")
@@ -154,6 +156,7 @@ def build_stt(settings: Settings) -> Optional[SttEngine]:
                 model=settings.whisper_model,
                 device=settings.whisper_device,
                 compute_type=settings.whisper_compute_type,
+                threads=settings.whisper_threads,
             )
         return _shared_whisper
     if kind == "fake":

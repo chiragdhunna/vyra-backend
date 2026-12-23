@@ -4,25 +4,45 @@ import logging
 from typing import Optional
 
 from ..config import Settings, get_settings
+from .auto import AutoProvider
 from .base import LLMProvider, ProviderError
 from .echo import EchoProvider
 from .gemini import GeminiProvider
 from .ollama import OllamaProvider
 from .openai_compat import OpenAICompatProvider
+from .openrouter import OpenRouterProvider
 
 logger = logging.getLogger("vyra.providers")
 
 _provider: Optional[LLMProvider] = None
 
 
-def build_provider(settings: Settings) -> LLMProvider:
-    kind = settings.ai_provider.strip().lower()
+def build_provider(settings: Settings, kind: str = "") -> LLMProvider:
+    kind = kind or settings.ai_provider.strip().lower()
+    if kind == "auto":
+        order = ["openrouter", "ollama"]
+        if settings.gemini_fallback and settings.gemini_api_key:
+            order.append("gemini")
+        return AutoProvider(
+            [(name, lambda name=name: build_provider(settings, name)) for name in order]
+        )
+    if kind == "openrouter":
+        return OpenRouterProvider(
+            api_key=settings.openrouter_api_key,
+            model=settings.openrouter_model,
+            temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
+        )
     if kind == "ollama":
         return OllamaProvider(
             host=settings.ollama_host,
             model=settings.ollama_model,
             temperature=settings.llm_temperature,
             timeout=settings.llm_timeout_seconds,
+            num_ctx=settings.ollama_num_ctx,
+            num_thread=settings.ollama_num_thread,
+            keep_alive=settings.ollama_keep_alive,
+            max_tokens=settings.llm_max_tokens,
         )
     if kind == "gemini":
         return GeminiProvider(
@@ -44,7 +64,7 @@ def build_provider(settings: Settings) -> LLMProvider:
         return EchoProvider()
     raise ProviderError(
         f"Unknown AI_PROVIDER '{settings.ai_provider}'. "
-        "Use one of: ollama, gemini, openai, echo."
+        "Use one of: auto, openrouter, ollama, gemini, openai, echo."
     )
 
 
