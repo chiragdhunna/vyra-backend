@@ -66,21 +66,24 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"  # cpu | cuda | auto (auto can HANG on broken CUDA installs)
     whisper_compute_type: str = "int8"
 
-    # Voice-activity detection (energy-based; tuned for a phone on a desk).
+    # Voice-activity detection. neural = recognises speech itself, so quiet
+    # voices count; energy = loudness only (needs nothing installed).
+    vad_engine: str = "neural"
     vad_frame_ms: int = 20
     vad_start_ms: int = 100  # sustained voice before we call it speech
-    vad_end_silence_ms: int = 900  # pause length that ends the user's turn
+    vad_end_silence_ms: int = 700  # pause length that ends the user's turn
     vad_min_utterance_ms: int = 300  # discard blips shorter than this
-    vad_pre_roll_ms: int = 200  # audio kept from just before speech started
+    vad_pre_roll_ms: int = 480  # audio kept from just before speech started
     vad_min_rms: float = 0.010  # absolute floor (0..1 of full scale)
     vad_noise_multiplier: float = 3.0  # speech must exceed noise floor by this
     # Barge-in (user talks over Vyra) needs to be stricter than normal speech
     # so she doesn't hear the phone's own speaker as an interruption.
-    barge_min_ms: int = 300
+    barge_min_ms: int = 160
     barge_noise_multiplier: float = 5.0
-    barge_grace_ms: int = 500  # learn the speaker echo before allowing barge-in
+    barge_grace_ms: int = 1200  # first line of a call: learn how loud the echo is
     echo_tail_seconds: float = 0.35  # ignore the room ringing after we speak
     vad_max_utterance_ms: int = 25000
+    unfinished_pause_seconds: float = 0.9  # extra patience after "and..."
 
     # --- Voices (server-side neural TTS) ---
     # edge = Microsoft Edge neural voices (free, no key, natural female
@@ -93,6 +96,12 @@ class Settings(BaseSettings):
     edge_tts_rate: str = ""
     edge_tts_pitch: str = ""
     tts_timeout_seconds: float = 12.0
+
+    # --- Camera sight ---
+    # The newest camera picture travels with what you say, to the same free
+    # model that answers, so it costs no extra requests. The app asks you
+    # first. Pictures are never saved here.
+    camera_sight: bool = True
 
     # --- Vision LLM (situational sight) ---
     # A local multimodal model (via Ollama) that periodically glimpses a
@@ -116,8 +125,8 @@ class Settings(BaseSettings):
     # --- Companion behaviour ---
     greet_on_connect: bool = True
     greeting_delay_seconds: float = 3.0
-    proactive_idle_seconds: float = 90.0  # base; jittered and escalating
-    proactive_max_nudges: int = 2  # each one spends a free request
+    proactive_idle_seconds: float = 45.0  # base; jittered and escalating
+    proactive_max_nudges: int = 3  # each one spends a free request
     speak_timeout_seconds: float = 30.0  # safety if the phone never reports TTS end
 
     @property

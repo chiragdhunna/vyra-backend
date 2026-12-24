@@ -50,6 +50,8 @@ def build_messages(
     character_id: Optional[str] = None,
     activity: Optional[str] = None,
     glimpse: Optional[str] = None,
+    picture: Optional[str] = None,
+    asked_to_look: bool = False,
 ) -> List[Message]:
     """Assemble the provider payload from history + context."""
     character = get_character(character_id)
@@ -78,6 +80,15 @@ def build_messages(
         messages.append({"role": turn.role, "content": turn.content})
     if extra_instruction and not window:
         messages.append({"role": "user", "content": extra_instruction})
+    if picture:
+        # Only the newest message carries a picture; old ones would mislead.
+        if messages[-1]["role"] != "user":
+            messages.append({"role": "user", "content": "(They have not said anything.)"})
+        messages[-1]["image"] = picture
+        messages[-1]["look"] = asked_to_look
+        # If nobody can look, own up only where it matters; otherwise the
+        # apology creeps into answers that never needed eyes.
+        messages[-1]["admit"] = asked_to_look or bool(extra_instruction)
     return messages
 
 
@@ -96,6 +107,13 @@ class SessionHistory:
 
     def add_assistant(self, text: str) -> None:
         self._turns.append(ChatTurn(role="assistant", content=text))
+
+    def cut_short(self, heard: str) -> None:
+        """They talked over the last reply, so only part of it was heard."""
+        if self._turns and self._turns[-1].role == "assistant":
+            self._turns.pop()
+            if heard:
+                self.add_assistant(f"{heard}...")
 
     @property
     def awaiting_reply(self) -> bool:

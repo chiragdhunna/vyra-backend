@@ -30,9 +30,9 @@
 | 👂 | **Streaming ears** — your mic streams continuously; no buttons, no turns | faster-whisper on your machine |
 | 💬 | **She starts conversations** — opinionated mini-rants, callbacks to things *you* said, real questions, quick games | conversation-starter engine |
 | 👁️ | **She notices you** — welcomes you back when you return, reacts to your smile, checks in when you look tired | on-device ML Kit labels |
-| 🖼️ | **She can *see* the situation** *(optional)* — knows what you're holding, wearing, doing | local vision LLM (moondream/llava) |
+| 🖼️ | **She can *see* you** *(with permission)* — what you're doing, holding, how you look | free online model, or local (moondream/llava) |
 | 🎭 | **Emotions & gestures** — every reply carries an emotion tag; she waves hello, laughs, stretches | `[emotion: X]` contract + gesture events |
-| 🔒 | **Local-first & private** — run a local LLM, keep every word on your LAN; camera frames never leave your network | Ollama + LAN-only design |
+| 🔒 | **Local-first & private** — run a local LLM, keep every word on your LAN. Camera pictures leave it only if you allow online sight | Ollama + LAN-only design |
 | 🔁 | **One `.env` switch for the brain** — local ↔ cloud without touching code | provider factory |
 
 ---
@@ -174,14 +174,22 @@ Tiny on-device labels (presence · smile · eyes-open) flow in continuously. She
 | look tired (heavy eyes, 15s sustained) | gently checks in — with a sleepy stretch 🥱 |
 | ask her to "make an angry face" | plays along AND her face actually does it 😠 |
 
-### 🖼️ Optional: actual sight
+### 🖼️ Actual sight
+
+Ask "what am I doing?" and they look. The app asks your permission once; after that, the newest small camera picture travels with what you say, so it costs no extra requests. When you go quiet they may notice your expression or what you are up to, and ask.
+
+**Those pictures leave your network:** they go to the online model that answers (OpenRouter's free models, or Gemini if you add a key), and free services may keep what they receive. This backend never saves them. Set `CAMERA_SIGHT=false` to switch it off here.
+
+Free picture models on OpenRouter are often overloaded. If nobody can look, they say so instead of guessing. A free `GEMINI_API_KEY` in `.env` makes it reliable.
+
+#### Fully local instead
 
 ```bash
 ollama pull moondream          # tiny & fast (or: llava)
 # .env → VISION_LLM_MODEL=moondream
 ```
 
-The phone then sends **one downscaled frame every ~20s**; the local model turns it into a one-line glimpse ("holding a red mug") that feeds her context — she *knows*, she doesn't narrate. **Frames never leave your LAN and are discarded after describing.**
+With `CAMERA_SIGHT=false`, the phone sends **one downscaled frame every ~20s**; the local model turns it into a one-line glimpse ("holding a red mug") that feeds her context — she *knows*, she doesn't narrate. **These frames never leave your LAN and are discarded after describing.**
 
 ---
 
@@ -224,7 +232,10 @@ Text frames = JSON events. Binary frames = raw mic audio (PCM16 mono LE @ 16 kHz
 | `user.final` | `text` | what she heard (server STT) |
 | `assistant.say` | `id, text, emotion, gesture, proactive` | speak this + animate |
 | `assistant.audio` | `id, format, audio_b64` | her neural voice (empty = use device TTS) |
+| `tts.hold` / `tts.resume` | `id` | maybe you are talking: pause · false alarm: carry on |
 | `tts.interrupt` | `id` | **barge-in**: stop speaking NOW |
+| `scene.do` | `activity` | act this out now (`dance`, `cook`, …, `stop`) |
+| `vision.look` | | send one camera picture now |
 | `error` | `message` | non-fatal problem |
 | `pong` | | keepalive reply |
 
@@ -269,13 +280,15 @@ sequenceDiagram
 | `STT_TIMEOUT_SECONDS` | `20` | a wedged native call can't freeze a session |
 | `VAD_END_SILENCE_MS` | `700` | pause length that ends your turn |
 | `VAD_START_MS` / `VAD_MIN_RMS` | `100` / `0.010` | speech detection |
-| `BARGE_MIN_MS` | `300` | how long you must talk over her to interrupt |
+| `VAD_ENGINE` | `neural` | `neural` hears quiet voices · `energy` = loudness only |
+| `BARGE_MIN_MS` | `160` | how long you must talk over her to interrupt |
 | **Sight** | | |
+| `CAMERA_SIGHT` | `true` | pictures go with your words to the online model, once allowed in the app |
 | `VISION_LLM_MODEL` | *(empty = off)* | `moondream` · `llava` (via Ollama) |
 | `VISION_FRAME_INTERVAL_SECONDS` | `20` | glimpse cadence |
 | **Companionship** | | |
 | `GREET_ON_CONNECT` / `GREETING_DELAY_SECONDS` | `true` / `3` | she says hi first |
-| `PROACTIVE_IDLE_SECONDS` / `PROACTIVE_MAX_NUDGES` | `75` / `3` | starter pacing (jittered, escalating) |
+| `PROACTIVE_IDLE_SECONDS` / `PROACTIVE_MAX_NUDGES` | `45` / `3` | starter pacing (jittered, escalating) |
 | `VISION_REACTIONS` | `true` | Jarvis-mode reactions |
 | `WELCOME_BACK_AFTER_SECONDS` / `VISION_REACT_COOLDOWN_SECONDS` | `45` / `90` | return + smile reactions |
 | `TIRED_EYES_THRESHOLD` / `TIRED_AFTER_SECONDS` / `TIRED_REACT_COOLDOWN_SECONDS` | `0.4` / `15` / `600` | tired check-in |

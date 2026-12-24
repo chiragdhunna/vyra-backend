@@ -1,7 +1,7 @@
 """Energy-based voice activity detection with endpointing.
 
-Pure Python, zero dependencies — good enough for "phone on a desk" and
-easily swappable for Silero later (the session only consumes the events).
+Given a ``detector`` (see ``ears.py``) it asks whether a frame *sounds like
+speech*, so quiet talkers are heard. Without one it goes by loudness alone.
 
 Feed raw PCM16 mono bytes in any chunk size; the detector reframes to
 ``frame_ms`` internally and emits:
@@ -18,7 +18,7 @@ requirement, so the phone's own speaker doesn't count as an interruption.
 
 import math
 import struct
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 SPEECH_START = "speech_start"
 SPEECH_END = "speech_end"
@@ -41,7 +41,9 @@ class VadStream:
         barge_noise_multiplier: float = 5.0,
         barge_grace_ms: int = 500,
         max_utterance_ms: int = 25000,
+        detector: Optional[Callable[[bytes], float]] = None,
     ) -> None:
+        self._detector = detector
         self.sample_rate = sample_rate
         self.frame_bytes = int(sample_rate * frame_ms / 1000) * 2
         self._frame_ms = frame_ms
@@ -57,7 +59,13 @@ class VadStream:
         self._grace_frames = max(0, barge_grace_ms // frame_ms)
         self._max_utt_frames = max(1, max_utterance_ms // frame_ms)
         self._grace_left = 0
+        self._alarm_level = 0.0
         self._echo = 0.0  # how loud the phone's own speaker is in its mic
+
+        self._level = 0.0  # loudness, smoothed over a syllable
+        self._gap = 0
+        self._voiced_total = 0
+        self._short_end: Optional[int] = None
 
         self._buffer = b""
         self._noise = 0.006  # EMA noise floor, full-scale fraction
@@ -74,8 +82,8 @@ class VadStream:
         """Stricter detection while Vyra talks (avoids speaker echo)."""
         if enabled != self._barge_mode:
             self._barge_mode = enabled
-            self._voiced_run = 0
             if enabled:
+                self._voiced_run = 0
                 # A turn boundary: whatever was mid-flight no longer applies.
                 self._in_speech = False
                 self._silence_run = 0
@@ -88,9 +96,28 @@ class VadStream:
         Whatever the mic hears first is the speaker, not the user, so it sets
         the level a real interruption has to beat.
         """
+        self._voiced_run = 0
+        if self._detector is not None:
+            # How loud the speaker is in the mic rarely changes during a call,
+            # so once learned, they can be interrupted from the first word.
+            self._grace_left = 0 if self._echo else self._grace_frames
+            return
         self._grace_left = self._grace_frames
         self._echo = 0.0
-        self._voiced_run = 0
+
+    def false_alarm(self) -> None:
+        """That was the speaker, not a person: ask for more next time."""
+        self._echo = max(self._echo, self._alarm_level) * 1.15
+        self._reset_speech()
+
+    def end_sooner(self, silence_ms: Optional[int]) -> None:
+        """Playback is paused on a hunch, so settle it quickly."""
+        self._short_end = None if silence_ms is None else max(1, silence_ms // self._frame_ms)
+
+    @property
+    def voiced_ms(self) -> int:
+        """Speech heard so far, counted from the start of the call."""
+        return self._voiced_total * self._frame_ms
 
     def reset(self) -> None:
         """Forget anything half-heard (mic muted, stream stopped)."""
@@ -112,6 +139,8 @@ class VadStream:
         return events
 
     def _process_frame(self, frame: bytes) -> List[Event]:
+        if self._detector is not None:
+            return self._process_neural(frame)
         events: List[Event] = []
         rms = frame_rms(frame)
         start_frames = (
@@ -130,6 +159,7 @@ class VadStream:
                 # Follow the speaker's level as it rises and falls.
                 self._echo = max(self._echo * 0.995, rms)
         voiced = rms >= threshold
+        self._voiced_total += voiced
 
         if not self._in_speech:
             if voiced:
@@ -157,13 +187,57 @@ class VadStream:
             if too_long and self._silence_run == 0:
                 # Treat this level as the room's new normal.
                 self._noise = max(self._noise, rms / self._mult)
-            if self._silence_run >= self._end_frames or too_long:
+            if self._silence_run >= (self._short_end or self._end_frames) or too_long:
                 utterance = b"".join(self._utterance)
                 voiced_frames = len(self._utterance) - self._silence_run
                 self._reset_speech()
                 if voiced_frames >= self._min_utt_frames:
                     events.append((SPEECH_END, utterance))
         return events
+
+    def _process_neural(self, frame: bytes) -> List[Event]:
+        rms = frame_rms(frame)
+        self._level += (rms - self._level) * 0.3
+        # Once someone is talking, let their voice trail off naturally.
+        speech = self._detector(frame) >= (0.35 if self._in_speech else 0.5)
+        if self._in_speech:
+            self._voiced_total += speech
+            self._utterance.append(frame)
+            self._silence_run = 0 if speech else self._silence_run + 1
+            too_long = len(self._utterance) >= self._max_utt_frames
+            if self._silence_run < (self._short_end or self._end_frames) and not too_long:
+                return []
+            utterance = b"".join(self._utterance)
+            self._reset_speech()
+            return [(SPEECH_END, utterance)]
+
+        self._push_recent(frame)
+        needed = self._start_frames
+        if self._barge_mode:
+            needed = self._barge_start_frames
+            if self._grace_left > 0:
+                self._grace_left -= 1
+                self._echo = max(self._echo, self._level)
+                return []
+            if self._level < self._echo * 1.2:
+                speech = False
+                self._echo = max(self._echo * 0.998, self._level)
+        if speech:
+            self._voiced_run += 1
+            self._voiced_total += 1
+            self._gap = 0
+        else:
+            # Words have tiny holes in them; do not start over for one.
+            self._gap += 1
+            if self._gap > 2:
+                self._voiced_run = 0
+        if not speech or self._voiced_run < needed:
+            return []
+        self._alarm_level = self._level
+        self._in_speech = True
+        self._silence_run = 0
+        self._utterance = list(self._recent)
+        return [(SPEECH_START, b"")]
 
     def _push_recent(self, frame: bytes) -> None:
         if self._pre_roll_frames == 0:
@@ -178,6 +252,7 @@ class VadStream:
         self._silence_run = 0
         self._utterance = []
         self._recent = []
+        self._gap = 0
 
 
 def frame_rms(frame: bytes) -> float:

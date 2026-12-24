@@ -11,11 +11,12 @@ from typing import AsyncIterator, List, Optional, Tuple
 
 import httpx
 
-from .base import LLMProvider, Message, ProviderError
+from .base import SEEN, LLMProvider, Message, ProviderError
 
 
 class GeminiProvider(LLMProvider):
     name = "gemini"
+    can_see = True
 
     def __init__(
         self,
@@ -45,7 +46,13 @@ class GeminiProvider(LLMProvider):
             if message["role"] == "system":
                 continue
             role = "user" if message["role"] == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": message["content"]}]})
+            parts: List[dict] = [{"text": message["content"]}]
+            if message.get("image"):
+                parts = [
+                    {"text": f"{message['content']}\n{SEEN}"},
+                    {"inlineData": {"mimeType": "image/jpeg", "data": message["image"]}},
+                ]
+            contents.append({"role": role, "parts": parts})
         payload = {
             "contents": contents,
             "generationConfig": {"temperature": self._temperature},
@@ -63,6 +70,9 @@ class GeminiProvider(LLMProvider):
         except (KeyError, IndexError, TypeError):
             return ""
         return "".join(part.get("text", "") for part in parts)
+
+    async def look(self, messages: List[Message]) -> Optional[str]:
+        return await self.chat(messages)
 
     async def chat(self, messages: List[Message]) -> str:
         payload, model = self._payload(messages)

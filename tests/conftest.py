@@ -22,6 +22,7 @@ def make_client(monkeypatch):
         defaults = {
             "AI_PROVIDER": "echo",
             "STT_PROVIDER": "fake",
+            "VAD_ENGINE": "energy",  # tests speak in plain tones
             "TTS_PROVIDER": "device",  # never reach for a real voice service
             "VISION_LLM_MODEL": "",
             "GREET_ON_CONNECT": "true",

@@ -9,6 +9,7 @@ walk down the ranking when one is rate-limited or down.
 through ``provider.max_price = 0`` so OpenRouter itself refuses to bill.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ from typing import AsyncIterator, Dict, List, Optional
 
 import httpx
 
-from .base import LLMProvider, Message, ProviderError, wire_messages
+from .base import LLMProvider, Message, ProviderError, has_image, wire_messages
 
 logger = logging.getLogger("vyra.openrouter")
 
@@ -25,6 +26,11 @@ BASE_URL = "https://openrouter.ai/api/v1"
 FREE_ROUTER = "openrouter/free"
 _CATALOGUE_TTL = 6 * 3600
 _REPLY_BUDGET = 25.0  # seconds; past this another brain should have a go
+# How long a look may take before answering without the picture. Longer when
+# they asked about something only the picture can tell.
+_GLANCE_BUDGET = 5.0
+_LOOK_BUDGET = 9.0
+_RETRY_WHEN_ASKED = 30.0  # ask again if its last failure was a while ago
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 # Not conversation models, whatever their price.
@@ -83,6 +89,7 @@ def rank_free_models(catalogue: List[dict]) -> List[str]:
 
 class OpenRouterProvider(LLMProvider):
     name = "openrouter"
+    can_see = True
 
     def __init__(
         self,
@@ -100,6 +107,9 @@ class OpenRouterProvider(LLMProvider):
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._models: List[str] = []
+        self._sighted: set = set()  # models that accept pictures
+        self._blind_until: Dict[str, float] = {}
+        self._misses: Dict[str, int] = {}
         self._loaded_at = 0.0
         self._cooldown: Dict[str, float] = {}
         self._client = client or httpx.AsyncClient(
@@ -114,7 +124,12 @@ class OpenRouterProvider(LLMProvider):
             try:
                 response = await self._client.get("/models")
                 response.raise_for_status()
-                self._models = rank_free_models(response.json().get("data") or [])
+                catalogue = response.json().get("data") or []
+                self._models = rank_free_models(catalogue)
+                self._sighted = {
+                    m.get("id") for m in catalogue
+                    if "image" in ((m.get("architecture") or {}).get("input_modalities") or [])
+                }
                 logger.info("free models, in order: %s", ", ".join(self._models[:6]))
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("could not read the model list: %s", exc)
@@ -125,10 +140,12 @@ class OpenRouterProvider(LLMProvider):
         # The random free router is the safety net, not the first choice.
         return order[:3] + ([FREE_ROUTER] if FREE_ROUTER not in order[:3] else [])
 
-    def _payload(self, model: str, messages: List[Message], stream: bool) -> dict:
+    def _payload(
+        self, model: str, messages: List[Message], stream: bool, images: bool = False
+    ) -> dict:
         return {
             "model": model,
-            "messages": wire_messages(messages),
+            "messages": wire_messages(messages, images=images),
             "temperature": self._temperature,
             "max_tokens": self._max_tokens,
             "stream": stream,
@@ -149,8 +166,10 @@ class OpenRouterProvider(LLMProvider):
             60 if response.status_code == 429 else 600
         )
 
-    async def _post(self, model: str, messages: List[Message]) -> httpx.Response:
-        payload = self._payload(model, messages, stream=False)
+    async def _post(
+        self, model: str, messages: List[Message], images: bool = False
+    ) -> httpx.Response:
+        payload = self._payload(model, messages, stream=False, images=images)
         response = await self._client.post("/chat/completions", json=payload)
         if response.status_code == 400 and "reasoning" in response.text.lower():
             # A few models insist on thinking: let them, but hide it and leave
@@ -160,7 +179,69 @@ class OpenRouterProvider(LLMProvider):
             response = await self._client.post("/chat/completions", json=payload)
         return response
 
+    async def look(self, messages: List[Message]) -> Optional[str]:
+        await self.candidates()  # make sure the catalogue is loaded
+        asked = any(m.get("look") for m in messages)
+        now = time.monotonic()
+        ready = [
+            m for m in self._models
+            if m in self._sighted
+            and self._cooldown.get(m, 0) <= now
+            and self._blind_until.get(m, 0) <= now + (_RETRY_WHEN_ASKED if asked else 0)
+        ][:4]
+        if not ready:
+            return None
+        if not asked:
+            # Just a glance: one model, one request, and no long wait.
+            return await self._look_with(ready[0], messages, _GLANCE_BUDGET)
+        # They asked, so whoever answers first wins.
+        tasks = [
+            asyncio.ensure_future(self._look_with(m, messages, _LOOK_BUDGET)) for m in ready
+        ]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                text = await finished
+                if text:
+                    return text
+            return None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _look_with(
+        self, model: str, messages: List[Message], budget: float
+    ) -> Optional[str]:
+        # A model can be fine with words while its picture side is down, so
+        # failures here only rest its sight, longer each time.
+        misses = self._misses.get(model, 0) + 1
+        rest = time.monotonic() + min(900, 60 * 2 ** (misses - 1))
+        try:
+            response = await asyncio.wait_for(
+                self._post(model, messages, images=True), timeout=budget
+            )
+            if response.status_code == 200:
+                text = response.json()["choices"][0]["message"].get("content") or ""
+                text = _THINK_BLOCK.sub("", text).strip()
+                if text:
+                    self._blind_until.pop(model, None)
+                    self._misses.pop(model, None)
+                    self.model = model
+                    logger.info("%s answered with the camera picture", model)
+                    return text
+            logger.warning("%s could not look: HTTP %s", model, response.status_code)
+        except (asyncio.TimeoutError, httpx.HTTPError):
+            logger.warning("%s could not look: too slow", model)
+        except (KeyError, IndexError, TypeError, ValueError):
+            logger.warning("%s could not look: odd reply", model)
+        self._misses[model], self._blind_until[model] = misses, rest
+        return None
+
     async def chat(self, messages: List[Message]) -> str:
+        if has_image(messages):
+            text = await self.look(messages)
+            if text:
+                return text
         last_error = "no free model is available"
         deadline = time.monotonic() + _REPLY_BUDGET
         for model in await self.candidates():

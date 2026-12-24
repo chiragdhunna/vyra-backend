@@ -156,7 +156,7 @@ async def _session(brain, ears, **options):
         sent.append(event)
 
     settings = Settings(
-        _env_file=None, tts_provider="device", vad_end_silence_ms=100,
+        _env_file=None, vad_engine="energy", tts_provider="device", vad_end_silence_ms=100,
         vad_min_utterance_ms=40, vad_start_ms=40, barge_grace_ms=0,
         echo_tail_seconds=0, greet_on_connect=False, **options.pop("settings", {}),
     )
@@ -185,7 +185,7 @@ async def test_a_cough_while_thinking_does_not_lose_the_reply():
     await _until(lambda: brain.asked)
     await session.on_audio(tone(300) + silence(200))  # cough
     await _until(lambda: said(sent))
-    assert brain.asked == ["tell me a story"] * 2
+    assert brain.asked == ["tell me a story"]  # and no second request spent
     await session.close()
 
 

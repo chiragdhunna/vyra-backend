@@ -11,11 +11,14 @@ Client → server events
 ``session.start``   {user_name?, sample_rate=16000, greet=true, client_stt=false}
 ``vision.state``    {present: bool, smiling: bool}   (on-device ML Kit labels)
 ``user.text``       {text}      final transcript when the CLIENT does STT
-``tts.state``       {playing: bool}   device TTS started / finished a say-id
+``tts.state``       {playing: bool, id?}   the voice started / finished line ``id``
 ``session.start`` may carry ``history`` [{role, content}] after a reconnect.
 ``mic.state``       {muted: bool}
 ``scene.state``     {activity: str}   what the character is doing on screen
 ``ping``            {}
+``vision.frame``    {jpeg_b64}   one small camera picture
+``session.start`` may carry ``can_hold: true``: the app understands
+``tts.hold`` and ``tts.resume``.
 
 Server → client events
 ----------------------
@@ -25,6 +28,10 @@ Server → client events
 ``assistant.say``   {id, text, emotion, proactive: bool}  speak this + animate
 ``assistant.audio`` {id, format, audio_b64, words}   neural voice; words = [[ms, text offset]]
 ``tts.interrupt``   {id}                      barge-in: stop speaking NOW
+``tts.hold``        {id}   maybe they are talking: pause the voice
+``tts.resume``      {id}   false alarm: carry on from the same place
+``scene.do``        {activity}   act this out now (dance, cook, ..., stop)
+``vision.look``     {}   send one camera picture now
 ``error``           {message}
 ``pong``            {}
 """

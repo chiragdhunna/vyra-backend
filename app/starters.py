@@ -46,6 +46,7 @@ TOPICS: Sequence[str] = (
 
 # (mode name, weight, needs_history)
 _MODES: Sequence[Tuple[str, int, bool]] = (
+    ("notice", 9, False),
     ("callback", 4, True),
     ("rant", 3, False),
     ("question", 2, False),
@@ -65,6 +66,7 @@ def starter_instruction(
     rng: Optional[random.Random] = None,
     exclude: Optional[str] = None,
     sparks: Sequence[str] = (),
+    can_see: bool = False,
 ) -> Tuple[str, str]:
     """Returns ``(mode, instruction)`` for one idle re-engagement.
 
@@ -75,14 +77,25 @@ def starter_instruction(
     candidates: List[Tuple[str, int]] = [
         (name, weight)
         for name, weight, needs_history in _MODES
-        if (user_turns > 0 or not needs_history) and name != exclude
+        if (user_turns > 0 or not needs_history)
+        and name != exclude
+        and (can_see or name != "notice")
     ]
     names = [c[0] for c in candidates]
     weights = [c[1] for c in candidates]
     mode = rng.choices(names, weights=weights, k=1)[0]
     topic = rng.choice(sparks if sparks and rng.random() < 0.6 else TOPICS)
 
-    if mode == "callback":
+    if mode == "notice":
+        instruction = (
+            "Your friend has gone quiet, and you can see them. Look at their "
+            "face and at what they are doing. If their expression says "
+            "something (tired, low, stressed, bored, amused), gently ask about "
+            "that. Otherwise ask one curious question about what they are "
+            "doing. One or two short sentences. If nobody is there, just say "
+            "something light about waiting for them."
+        )
+    elif mode == "callback":
         instruction = (
             "Your friend has gone quiet. Do what a close friend does: pick "
             "one SPECIFIC thing they said earlier in this conversation and "

@@ -5,11 +5,12 @@ model -> Gemini, only as a last resort and only when a key exists. A provider
 that fails is rested for a while so conversation does not stall on it again.
 """
 
+import asyncio
 import logging
 import time
-from typing import AsyncIterator, Callable, Dict, List, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
 
-from .base import LLMProvider, Message, ProviderError
+from .base import UNSEEN, LLMProvider, Message, ProviderError, has_image
 from .openrouter import DailyLimitReached
 
 logger = logging.getLogger("vyra.auto")
@@ -31,6 +32,10 @@ class AutoProvider(LLMProvider):
     def model(self) -> str:  # type: ignore[override]
         provider = self._built.get(self.active)
         return f"{self.active}: {provider.model}" if provider else "free (auto)"
+
+    @property
+    def can_see(self) -> bool:  # type: ignore[override]
+        return any(provider.can_see for _, provider in self._ready())
 
     def _ready(self) -> List[Tuple[str, LLMProvider]]:
         ready = []
@@ -56,7 +61,35 @@ class AutoProvider(LLMProvider):
         skipped = [f"{name}: {why}" for name, why in self._skipped.items()]
         return ProviderError("; ".join(skipped + errors) or _RESTING)
 
+    async def _look(self, messages: List[Message]) -> Optional[str]:
+        # Gemini first: its free tier looks far more reliably. It only exists
+        # when someone has added a key.
+        for name, provider in sorted(self._ready(), key=lambda p: p[0] != "gemini"):
+            if not provider.can_see:
+                continue
+            try:
+                text = await asyncio.wait_for(provider.look(messages), timeout=10)
+            except asyncio.TimeoutError:
+                continue
+            except ProviderError as exc:
+                self._rest(name, exc)
+                continue
+            if text:
+                self.active = name
+                return text
+        return None
+
     async def chat(self, messages: List[Message]) -> str:
+        if has_image(messages):
+            text = await self._look(messages)
+            if text:
+                return text
+            # Nobody could look just now, so answer the words, and say so.
+            messages = [
+                {k: v for k, v in m.items() if k not in ("image", "look", "admit")}
+                | ({"content": f"{m['content']}\n{UNSEEN}"} if m.get("admit") else {})
+                for m in messages
+            ]
         errors = []
         for name, provider in self._ready():
             try:

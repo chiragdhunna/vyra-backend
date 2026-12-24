@@ -89,6 +89,7 @@ async def realtime(ws: WebSocket) -> None:
         sample_rate=int(_number(start.get("sample_rate"), 16000, 8000, 48000)),
         greet=bool(start.get("greet", True)),
         client_stt=bool(start.get("client_stt", False)),
+        can_hold=bool(start.get("can_hold", False)),
         character_id=str(start.get("character") or "") or None,
         earlier=_earlier_turns(start.get("history")),
     )
@@ -125,7 +126,11 @@ async def realtime(ws: WebSocket) -> None:
             elif kind == "vision.frame":
                 await session.on_vision_frame(str(event.get("jpeg_b64", "")))
             elif kind == "tts.state":
-                await session.on_tts_state(bool(event.get("playing", False)))
+                line = event.get("id")
+                await session.on_tts_state(
+                    bool(event.get("playing", False)),
+                    line if isinstance(line, int) else None,
+                )
             elif kind == "mic.state":
                 await session.on_mic_state(bool(event.get("muted", False)))
             elif kind == "scene.state":
