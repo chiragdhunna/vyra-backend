@@ -18,6 +18,7 @@ from .api.routes import router
 from .api.setup import setup_router
 from .api.ws import ws_router
 from .config import get_settings
+from .local_ai import stop_local_ai
 from .realtime.stt import build_stt
 
 logging.basicConfig(
@@ -34,6 +35,7 @@ async def lifespan(_: FastAPI):
     yield
     if warm:
         warm.cancel()
+    stop_local_ai()
 
 
 def create_app() -> FastAPI:

@@ -22,6 +22,7 @@ from typing import Callable, List, Optional, Tuple
 
 SPEECH_START = "speech_start"
 SPEECH_END = "speech_end"
+SPEECH_PAUSE = "speech_pause"  # a short pause: probably the end, not certainly
 
 Event = Tuple[str, bytes]
 
@@ -42,7 +43,9 @@ class VadStream:
         barge_grace_ms: int = 500,
         max_utterance_ms: int = 25000,
         detector: Optional[Callable[[bytes], float]] = None,
+        early_ms: int = 0,
     ) -> None:
+        self._early_frames = early_ms // frame_ms
         self._detector = detector
         self.sample_rate = sample_rate
         self.frame_bytes = int(sample_rate * frame_ms / 1000) * 2
@@ -206,6 +209,8 @@ class VadStream:
             self._silence_run = 0 if speech else self._silence_run + 1
             too_long = len(self._utterance) >= self._max_utt_frames
             if self._silence_run < (self._short_end or self._end_frames) and not too_long:
+                if self._early_frames and self._silence_run == self._early_frames:
+                    return [(SPEECH_PAUSE, b"".join(self._utterance))]
                 return []
             utterance = b"".join(self._utterance)
             self._reset_speech()

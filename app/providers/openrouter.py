@@ -30,6 +30,8 @@ _REPLY_BUDGET = 25.0  # seconds; past this another brain should have a go
 # they asked about something only the picture can tell.
 _GLANCE_BUDGET = 5.0
 _LOOK_BUDGET = 9.0
+# Some models accept a request and then think in silence for half a minute.
+_FIRST_WORD_BUDGET = 5.0
 _RETRY_WHEN_ASKED = 30.0  # ask again if its last failure was a while ago
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -112,6 +114,7 @@ class OpenRouterProvider(LLMProvider):
         self._misses: Dict[str, int] = {}
         self._loaded_at = 0.0
         self._cooldown: Dict[str, float] = {}
+        self._refusals: Dict[str, int] = {}
         self._client = client or httpx.AsyncClient(
             base_url=BASE_URL,
             timeout=timeout,
@@ -162,8 +165,11 @@ class OpenRouterProvider(LLMProvider):
             response.status_code == 429 and "per-day" in body.lower()
         ):
             raise DailyLimitReached("OpenRouter's free allowance for today is used up.")
+        # Trying a busy model again costs a second of silence on every turn, so
+        # each refusal in a row rests it for longer.
+        again = self._refusals[model] = self._refusals.get(model, 0) + 1
         self._cooldown[model] = time.monotonic() + (
-            60 if response.status_code == 429 else 600
+            min(1800, 60 * 3 ** (again - 1)) if response.status_code == 429 else 600
         )
 
     async def _post(
@@ -265,6 +271,7 @@ class OpenRouterProvider(LLMProvider):
                 continue
             text = _THINK_BLOCK.sub("", text).strip()
             if text:
+                self._refusals.pop(model, None)
                 self.model = data.get("model") or model
                 return text
             last_error = f"empty reply from {model}"
@@ -284,7 +291,17 @@ class OpenRouterProvider(LLMProvider):
                         self._note_failure(model, response)
                         last_error = f"HTTP {response.status_code}"
                         continue
-                    async for line in response.aiter_lines():
+                    lines = response.aiter_lines().__aiter__()
+                    asked_at = time.monotonic()
+                    while True:
+                        left = (
+                            None if started
+                            else asked_at + _FIRST_WORD_BUDGET - time.monotonic()
+                        )
+                        try:
+                            line = await asyncio.wait_for(lines.__anext__(), left)
+                        except StopAsyncIteration:
+                            break
                         if not line.startswith("data:"):
                             continue
                         raw = line[5:].strip()
@@ -296,8 +313,18 @@ class OpenRouterProvider(LLMProvider):
                             continue
                         if delta:
                             started = True
+                            self._refusals.pop(model, None)
                             self.model = model
                             yield delta
+            except asyncio.TimeoutError:
+                last_error = f"{model} kept us waiting"
+                logger.warning("%s said nothing for %.0fs", model, _FIRST_WORD_BUDGET)
+                self._cooldown[model] = time.monotonic() + 600
+            except (asyncio.CancelledError, GeneratorExit):
+                if not started:
+                    # Overtaken by someone quicker, so do not start with it next time.
+                    self._cooldown[model] = time.monotonic() + 120
+                raise
             except httpx.HTTPError as exc:
                 last_error = str(exc) or type(exc).__name__
                 if started:

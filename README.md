@@ -99,8 +99,9 @@ python -m app.main
 `AI_PROVIDER=auto` tries, in order:
 
 1. **OpenRouter free models.** No load on this PC. On first start the backend opens `http://localhost:8000/setup`; approve once and the key is saved to `.env`. Free models are read from OpenRouter's live list, ranked, and rotated when one is busy. Every request is capped at a price of zero.
-2. **A small Ollama model** (`qwen3:0.6b`, about 0.5 GB), if [Ollama](https://ollama.com) is running: `ollama pull qwen3:0.6b`.
-3. **Gemini**, only if `GEMINI_API_KEY` is set. Turn off with `GEMINI_FALLBACK=false`. Keep billing disabled on that Google project to stay free.
+2. **The model on this PC's graphics card**, if you installed one ([below](#eyes-of-their-own-recommended)). It also steps in whenever the online model takes longer than 2.5 seconds to begin.
+3. **A small Ollama model** (`qwen3:0.6b`, about 0.5 GB), if [Ollama](https://ollama.com) is running: `ollama pull qwen3:0.6b`.
+4. **Gemini**, only if `GEMINI_API_KEY` is set. Turn off with `GEMINI_FALLBACK=false`. Keep billing disabled on that Google project to stay free.
 
 OpenRouter's free tier allows 20 requests a minute and 50 a day (1000 a day once an account has ever bought 10 credits).
 
@@ -131,19 +132,27 @@ Lines are synthesized **server-side** with free Microsoft Edge neural voices and
 
 ```env
 TTS_PROVIDER=edge                  # edge | device
-EDGE_TTS_VOICE=en-US-JennyNeural   # warm (default)
-EDGE_TTS_RATE=+4%
-EDGE_TTS_PITCH=+18Hz
+EDGE_TTS_VOICE=en-US-AvaMultilingualNeural   # Vyra only; the rest are in characters.py
 ```
 
 | Voice | Character |
 |---|---|
-| `en-US-JennyNeural` | warm, friendly *(default)* |
+| `en-US-AvaMultilingualNeural` | conversational, caring *(default)* |
+| `en-US-EmmaMultilingualNeural` | cheerful, conversational |
+| `en-US-JennyNeural` | warm, friendly |
 | `en-US-AriaNeural` | expressive, lively |
 | `en-US-AnaNeural` | younger, brighter |
 | `en-GB-MaisieNeural` | British, young |
 
 *Full catalog:* `edge-tts --list-voices`
+
+Speed and pitch shift slightly with the mood of each reply. With an app that sends `can_stream`, a reply is spoken **sentence by sentence while it is still being written**, so they start answering sooner.
+
+### 🤝 Talking over each other
+
+- Talk over them and they pause at once, then stop if you carry on. They are told exactly how much you heard, so they can go back to their point, or drop it.
+- "Mm-hm", "yeah" and laughter do not stop them. Near the end of a line they count as an answer.
+- A cough pauses them; they carry on from the same syllable.
 
 ---
 
@@ -182,14 +191,19 @@ Ask "what am I doing?" and they look. The app asks your permission once; after t
 
 Free picture models on OpenRouter are often overloaded. If nobody can look, they say so instead of guessing. A free `GEMINI_API_KEY` in `.env` makes it reliable.
 
-#### Fully local instead
+#### Eyes of their own (recommended)
 
-```bash
-ollama pull moondream          # tiny & fast (or: llava)
-# .env → VISION_LLM_MODEL=moondream
-```
+With a graphics card of 4 GB or more, a small model on this PC does the looking, all through the call. Pictures then **never leave your home**, there is no daily limit, and the same model answers when the online ones are slow or used up.
 
-With `CAMERA_SIGHT=false`, the phone sends **one downscaled frame every ~20s**; the local model turns it into a one-line glimpse ("holding a red mug") that feeds her context — she *knows*, she doesn't narrate. **These frames never leave your LAN and are discarded after describing.**
+1. Unpack a [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) (the Vulkan build works with any card) into `local_ai/bin/`.
+2. From [Qwen3.5-2B-GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) save `Qwen3.5-2B-Q4_K_M.gguf` as `local_ai/models/qwen3.5-2b.gguf` and `mmproj-F16.gguf` as `local_ai/models/qwen3.5-2b-mmproj.gguf` (2 GB together).
+3. Restart the backend.
+
+It starts with the first call, uses about 2.3 GB on the card, and lets go of it five minutes after the last one. A look takes one to two seconds. The phone only sends a picture when something in view has changed.
+
+They keep a short journal in words ("eating, looks tired; earlier: typing"), for that call only. It shapes what they say, and when things go quiet they may remark on a change, at most every 40 seconds. That description, not the picture, is part of what the online model reads. `LOCAL_AI=false` turns all of this off.
+
+Ollama works too, with a glance every 20 seconds: `ollama pull moondream`, then `VISION_LLM_MODEL=moondream`.
 
 ---
 

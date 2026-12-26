@@ -28,15 +28,18 @@ ACTS = {
 }
 
 _TAG = re.compile(r"\[\s*do\s*:\s*([a-zA-Z]+)\s*\]", re.IGNORECASE)
-_DANCE = r"\bdanc(?:e|ing)\b(?!\s+(?:class|school|floor|music|teacher|practice|lesson|studio|show|video)\w*)"
+_DANCE = r"\b(?:danc(?:e|ing)|dans)\b(?!\s+(?:class|school|floor|music|teacher|practice|lesson|studio|show|video)\w*)"
 _ASKED = re.compile(
-    r"(?:^|\b(?:can|could|will|would|want|wanna|see|show|please|let'?s|start|keep|try|go|now|and you|just)\b"
+    r"(?:^(?:\W*(?:hey|hi|hello|yo|ok|okay|so|well|alright|oh|come on|"
+    r"vyra|kaito|mirei|sora|taren)\b\W*){0,3}|\b(?:can|could|will|would|want|wanna|see|show|please|let'?s|start|keep|try|go|now|and you|just)\b"
     rf"[^.?!]{{0,30}}?){_DANCE}",
     re.IGNORECASE,
 )
 _SOMEONE_ELSE = re.compile(
     r"\b(?:i|she|he|they|we|my|his|her|their|people)\b(?:\s+\w+){0,4}\s+danc", re.IGNORECASE
 )
+# Said to someone, however the rest of it was heard: "He, dans for me."
+_FOR_ME = re.compile(rf"{_DANCE}\s+(?:for|with)\s+(?:me|us)\b", re.IGNORECASE)
 _SEE_YOU = re.compile(r"\b(?:see|watch|make|want|like)\s+(?:you|u)\b", re.IGNORECASE)
 _NO_MORE = re.compile(
     r"\b(?:stop|quit|enough|no more|don'?t|do not|never)\b[^.?!]{0,20}\bdanc", re.IGNORECASE
@@ -50,7 +53,7 @@ def requested_act(text: str) -> Optional[str]:
         return "stop"
     if _SOMEONE_ELSE.search(text) and not _SEE_YOU.search(text):
         return None
-    return "dance" if _ASKED.search(text) else None
+    return "dance" if _ASKED.search(text) or _FOR_ME.search(text) else None
 
 
 def parse_act(raw: str) -> Tuple[str, Optional[str]]:

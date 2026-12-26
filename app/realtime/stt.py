@@ -25,7 +25,8 @@ except Exception:  # pragma: no cover - optional dependency
     _WHISPER_AVAILABLE = False
 
 
-_NAMES = ", ".join(c.name for c in CHARACTERS.values())
+# Words worth leaning towards: their names, and what they are asked to do.
+_NAMES = ", ".join([c.name for c in CHARACTERS.values()] + ["dance"])
 
 
 def is_speech(segment) -> bool:

@@ -25,6 +25,8 @@ def make_client(monkeypatch):
             "VAD_ENGINE": "energy",  # tests speak in plain tones
             "TTS_PROVIDER": "device",  # never reach for a real voice service
             "VISION_LLM_MODEL": "",
+            "LOCAL_AI": "false",  # never start the real model
+            "VAD_EARLY_MS": "0",
             "GREET_ON_CONNECT": "true",
             "GREETING_DELAY_SECONDS": "0.15",
             "PROACTIVE_IDLE_SECONDS": "0.6",

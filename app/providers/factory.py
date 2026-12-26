@@ -4,10 +4,12 @@ import logging
 from typing import Optional
 
 from ..config import Settings, get_settings
+from ..local_ai import get_local_ai
 from .auto import AutoProvider
 from .base import LLMProvider, ProviderError
 from .echo import EchoProvider
 from .gemini import GeminiProvider
+from .local import LocalProvider
 from .ollama import OllamaProvider
 from .openai_compat import OpenAICompatProvider
 from .openrouter import OpenRouterProvider
@@ -20,7 +22,7 @@ _provider: Optional[LLMProvider] = None
 def build_provider(settings: Settings, kind: str = "") -> LLMProvider:
     kind = kind or settings.ai_provider.strip().lower()
     if kind == "auto":
-        order = ["openrouter", "ollama"]
+        order = ["openrouter", "local", "ollama"]
         if settings.gemini_fallback and settings.gemini_api_key:
             order.append("gemini")
         return AutoProvider(
@@ -32,6 +34,13 @@ def build_provider(settings: Settings, kind: str = "") -> LLMProvider:
             model=settings.openrouter_model,
             temperature=settings.llm_temperature,
             max_tokens=settings.llm_max_tokens,
+        )
+    if kind == "local":
+        ai = get_local_ai(settings)
+        if ai is None:
+            raise ProviderError("no local model is installed")
+        return LocalProvider(
+            ai, temperature=settings.llm_temperature, max_tokens=settings.llm_max_tokens
         )
     if kind == "ollama":
         return OllamaProvider(
@@ -64,7 +73,7 @@ def build_provider(settings: Settings, kind: str = "") -> LLMProvider:
         return EchoProvider()
     raise ProviderError(
         f"Unknown AI_PROVIDER '{settings.ai_provider}'. "
-        "Use one of: auto, openrouter, ollama, gemini, openai, echo."
+        "Use one of: auto, openrouter, local, ollama, gemini, openai, echo."
     )
 
 

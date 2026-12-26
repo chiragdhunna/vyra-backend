@@ -15,6 +15,9 @@ from .openrouter import DailyLimitReached
 
 logger = logging.getLogger("vyra.auto")
 
+# How long a friend may stare at you before saying anything. Past this, the
+# model on this PC starts too, and whoever speaks first is heard.
+_PATIENCE = 2.5
 _RESTING = "Every free brain is resting after an error. Try again in a minute."
 
 
@@ -102,14 +105,66 @@ class AutoProvider(LLMProvider):
             return text
         raise self._explain(errors)
 
+    async def _backed_up(
+        self, name: str, main: LLMProvider, backup: LLMProvider, messages: List[Message]
+    ) -> AsyncIterator[str]:
+        """``main``'s words, or ``backup``'s when ``main`` is slow to begin."""
+        streams = {name: main.chat_stream(messages).__aiter__()}
+        firsts = {asyncio.ensure_future(streams[name].__anext__()): name}
+        winner = None
+        error: Optional[BaseException] = None
+        try:
+            await asyncio.wait(firsts, timeout=_PATIENCE)
+            if not any(task.done() for task in firsts):
+                logger.info("%s is slow; asking %s as well", name, backup.name)
+                streams[backup.name] = backup.chat_stream(messages).__aiter__()
+                firsts[
+                    asyncio.ensure_future(streams[backup.name].__anext__())
+                ] = backup.name
+            waiting = set(firsts)
+            while waiting and winner is None:
+                done, waiting = await asyncio.wait(
+                    waiting, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    if task.exception() is None:
+                        winner = winner or task
+                    elif firsts[task] == name:
+                        error = task.exception()
+            if winner is None:
+                if isinstance(error, ProviderError):
+                    raise error
+                raise ProviderError(f"{name} had nothing to say")
+            for task in firsts:
+                if task is not winner:
+                    task.cancel()
+            self.active = firsts[winner]
+            yield winner.result()
+            async for delta in streams[self.active]:
+                yield delta
+        finally:
+            for task in firsts:
+                task.cancel()
+            await asyncio.gather(*firsts, return_exceptions=True)
+            for stream in streams.values():
+                await stream.aclose()
+
     async def chat_stream(self, messages: List[Message]) -> AsyncIterator[str]:
         errors = []
-        for name, provider in self._ready():
+        ready = self._ready()
+        backup = next((p for n, p in ready if n == "local"), None)
+        for name, provider in ready:
             started = False
             try:
-                async for delta in provider.chat_stream(messages):
-                    started = True
-                    self.active = name
+                if backup is not None and provider is not backup:
+                    words = self._backed_up(name, provider, backup, messages)
+                else:
+                    words = provider.chat_stream(messages)
+                async for delta in words:
+                    if not started:
+                        started = True
+                        if backup is None or provider is backup:
+                            self.active = name
                     yield delta
             except ProviderError as exc:
                 self._rest(name, exc)

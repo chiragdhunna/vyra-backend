@@ -11,10 +11,11 @@ Word timings travel with the audio so the app can move the lips to them.
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from ..characters import Character, get_character
 from ..config import Settings
+from .aloud import delivery
 
 logger = logging.getLogger("vyra.tts")
 
@@ -36,9 +37,28 @@ class TtsEngine:
     name = "base"
 
     async def synthesize(
-        self, text: str, words: Optional[List[List[int]]] = None
+        self,
+        text: str,
+        words: Optional[List[List[int]]] = None,
+        emotion: Optional[str] = None,
     ) -> Optional[bytes]:
         raise NotImplementedError
+
+
+# These files are 48 kbit/s at 24 kHz: 144-byte frames of 24 ms each.
+_FRAME_BYTES, _FRAME_MS = 144, 24
+_BREATH_MS = 240  # silence left after the last word
+_STALL_SECONDS = 1.2  # it usually speaks within 0.7; one in ten or so hangs
+_LINES = 3
+
+
+def trim_tail(audio: bytes, spoken_until_ms: float) -> bytes:
+    """Drop the long silence the service adds, or every sentence of a reply
+    would be followed by an awkward gap."""
+    if spoken_until_ms <= 0:
+        return audio
+    frames = int((spoken_until_ms + _BREATH_MS) / _FRAME_MS) + 1
+    return audio[: frames * _FRAME_BYTES]
 
 
 class EdgeTts(TtsEngine):
@@ -51,38 +71,99 @@ class EdgeTts(TtsEngine):
         self._timeout = timeout
 
     async def synthesize(
-        self, text: str, words: Optional[List[List[int]]] = None
+        self,
+        text: str,
+        words: Optional[List[List[int]]] = None,
+        emotion: Optional[str] = None,
     ) -> Optional[bytes]:
         try:
-            return await asyncio.wait_for(self._run(text, words), timeout=self._timeout)
+            return await asyncio.wait_for(
+                self._persist(text, words, emotion), timeout=self._timeout
+            )
         except Exception as exc:  # noqa: BLE001 - voice must never kill a turn
             logger.warning(
                 "edge-tts failed (%s) — phone will fall back to device TTS", exc
             )
             return None
 
-    async def _run(
-        self, text: str, words: Optional[List[List[int]]]
+    async def _persist(
+        self, text: str, words: Optional[List[List[int]]], emotion: Optional[str]
     ) -> Optional[bytes]:
+        """The service now and then stalls or drops a connection. Somebody is
+        waiting to hear this, so a second one is opened when that happens and
+        the first to finish is used."""
+
+        sound = asyncio.Event()  # any of them has begun to speak
+
+        async def attempt() -> Tuple[Optional[bytes], List[List[int]]]:
+            own: List[List[int]] = []
+            return await self._run(text, own, emotion, sound), own
+
+        async def wait_for_sound() -> None:
+            await sound.wait()
+
+        tasks: List[asyncio.Task] = []
+        listening = asyncio.ensure_future(wait_for_sound())
+        try:
+            while len(tasks) < _LINES and not sound.is_set():
+                newest = asyncio.ensure_future(attempt())
+                tasks.append(newest)
+                await asyncio.wait(
+                    [newest, listening],
+                    timeout=_STALL_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if newest.done() and newest.exception() is None:
+                    break
+            error: Optional[BaseException] = None
+            for finished in asyncio.as_completed(tasks):
+                try:
+                    audio, own = await finished
+                except Exception as exc:  # noqa: BLE001 - the other may do better
+                    error = exc
+                    continue
+                if words is not None:
+                    words.extend(own)
+                return audio
+            raise error or RuntimeError("no voice")
+        finally:
+            for task in (listening, *tasks):
+                task.cancel()
+            await asyncio.gather(listening, *tasks, return_exceptions=True)
+
+    async def _run(
+        self,
+        text: str,
+        words: Optional[List[List[int]]],
+        emotion: Optional[str],
+        sound: Optional[asyncio.Event] = None,
+    ) -> Optional[bytes]:
+        rate, pitch = delivery(self._rate, self._pitch, emotion)
         communicate = edge_tts.Communicate(
             text,
             voice=self._voice,
-            rate=self._rate,
-            pitch=self._pitch,
+            rate=rate,
+            pitch=pitch,
             boundary="WordBoundary",
         )
         chunks = []
         cursor = 0
+        spoken_until = 0.0
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio":
                 chunks.append(chunk["data"])
-            elif chunk.get("type") == "WordBoundary" and words is not None:
+                if sound is not None:
+                    sound.set()
+            elif chunk.get("type") == "WordBoundary":
+                spoken_until = (chunk["offset"] + chunk.get("duration", 0)) / 10_000
+                if words is None:
+                    continue
                 at = text.find(chunk["text"], cursor)
                 if at >= 0:
                     words.append([int(chunk["offset"] // 10_000), at])
                     cursor = at + len(chunk["text"])
         audio = b"".join(chunks)
-        return audio or None
+        return trim_tail(audio, spoken_until) or None
 
 
 class FakeTts(TtsEngine):
@@ -94,7 +175,10 @@ class FakeTts(TtsEngine):
         self.spoken: list = []
 
     async def synthesize(
-        self, text: str, words: Optional[List[List[int]]] = None
+        self,
+        text: str,
+        words: Optional[List[List[int]]] = None,
+        emotion: Optional[str] = None,
     ) -> Optional[bytes]:
         self.spoken.append(text)
         if words is not None:

@@ -1,5 +1,6 @@
 """Free-only model choice, failover order, characters and key setup."""
 
+import asyncio
 import json
 
 import httpx
@@ -205,3 +206,96 @@ async def test_neural_voice_differs_per_character_and_times_words(monkeypatch):
         assert await engine.synthesize("so, so", words) == b"mp3"
         assert words == [[100, 0], [500, 4]]
     assert len(set(made)) == 5
+
+
+# ---------------------------------------------------- the PC as a quick backup
+class _Voice(LLMProvider):
+    def __init__(self, name, delay, text="hello there", fail=False):
+        self.name = self.model = name
+        self.delay, self.text, self.fail, self.closed = delay, text, fail, False
+
+    async def chat(self, messages):
+        return self.text
+
+    async def chat_stream(self, messages):
+        try:
+            await asyncio.sleep(self.delay)
+            if self.fail:
+                raise ProviderError("down")
+            for word in self.text.split():
+                yield word + " "
+        finally:
+            self.closed = True
+
+
+def _speak(monkeypatch, online, local):
+    from app.providers import auto
+
+    monkeypatch.setattr(auto, "_PATIENCE", 0.05)
+    brain = auto.AutoProvider([("openrouter", lambda: online), ("local", lambda: local)])
+
+    async def run():
+        return "".join([d async for d in brain.chat_stream([{"role": "user", "content": "x"}])])
+
+    return asyncio.run(run()).strip(), brain
+
+
+def test_a_quick_online_model_is_the_only_one_asked(monkeypatch):
+    online, local = _Voice("o", 0, "from afar"), _Voice("local", 0, "from here")
+    text, brain = _speak(monkeypatch, online, local)
+    assert (text, brain.active, local.closed) == ("from afar", "openrouter", False)
+
+
+def test_a_slow_online_model_is_overtaken(monkeypatch):
+    online, local = _Voice("o", 5, "from afar"), _Voice("local", 0.05, "from here")
+    text, brain = _speak(monkeypatch, online, local)
+    assert (text, brain.active, online.closed) == ("from here", "local", True)
+
+
+def test_online_may_still_win_after_the_backup_started(monkeypatch):
+    text, brain = _speak(monkeypatch, _Voice("o", 0.12, "from afar"), _Voice("local", 5))
+    assert (text, brain.active) == ("from afar", "openrouter")
+
+
+def test_when_online_fails_the_backup_answers(monkeypatch):
+    for delay in (0, 0.1):
+        text, brain = _speak(monkeypatch, _Voice("o", delay, fail=True), _Voice("local", 0.2, "from here"))
+        assert (text, brain.active) == ("from here", "local")
+
+
+def test_both_failing_is_an_error(monkeypatch):
+    with pytest.raises(ProviderError):
+        _speak(monkeypatch, _Voice("o", 0.1, fail=True), _Voice("local", 0.1, fail=True))
+
+
+def test_a_model_that_thinks_in_silence_is_passed_over(monkeypatch):
+    from app.providers import openrouter
+
+    monkeypatch.setattr(openrouter, "_FIRST_WORD_BUDGET", 0.1)
+
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": hold on\n\n"
+            await asyncio.sleep(5)
+
+    def answer(request):
+        if request.url.path.endswith("/models"):
+            free = {"prompt": "0", "completion": "0"}
+            return httpx.Response(200, json={"data": [
+                {"id": "google/gemma-9b:free", "pricing": free},
+                {"id": "meta/llama-8b:free", "pricing": free}]})
+        if "gemma" in json.loads(request.content)["model"]:
+            return httpx.Response(200, stream=Slow())
+        chunk = json.dumps({"choices": [{"delta": {"content": "Hi there."}}]})
+        return httpx.Response(200, text=f"data: {chunk}\n\ndata: [DONE]\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="https://x/api/v1")
+    provider = OpenRouterProvider(api_key="k", client=client)
+
+    async def run():
+        said = "".join([d async for d in provider.chat_stream([{"role": "user", "content": "x"}])])
+        return said, await provider.candidates()
+
+    said, next_time = asyncio.run(run())
+    assert said == "Hi there."
+    assert "google/gemma-9b:free" not in next_time

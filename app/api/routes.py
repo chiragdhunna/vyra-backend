@@ -6,8 +6,10 @@ non-mobile clients; both share the same conversation assembly and emotion
 parsing, so every client gets identical Vyra behaviour.
 """
 
+import asyncio
 import json
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -16,6 +18,7 @@ from .. import __version__
 from ..characters import CHARACTERS, get_character
 from ..config import get_settings
 from ..conversation import build_messages
+from ..local_ai import LocalAiError, get_local_ai
 from ..personality import EMOTIONS, EmotionTagFilter, clean_spoken, parse_emotion
 from ..providers import ProviderError, get_llm_provider
 from ..schemas import ChatRequest, ChatResponse, ConfigResponse, HealthResponse
@@ -34,6 +37,27 @@ def require_api_key(x_vyra_key: str = Header(default="")) -> None:
 @router.get("/healthz", response_model=HealthResponse)
 async def healthz() -> HealthResponse:
     return HealthResponse(provider=get_settings().ai_provider)
+
+
+_waking: "Optional[asyncio.Task]" = None
+
+
+@router.post("/wake", status_code=202)
+async def wake(_: None = Depends(require_api_key)) -> dict:
+    """Someone opened the app, so a call is likely: load the local model now
+    rather than during their first sentence."""
+    global _waking
+    ai = get_local_ai(get_settings())
+    if ai is not None and (_waking is None or _waking.done()):
+
+        async def go() -> None:
+            try:
+                await ai.wake()
+            except LocalAiError as exc:
+                logger.warning("the local model did not wake: %s", exc)
+
+        _waking = asyncio.ensure_future(go())
+    return {"local": ai is not None}
 
 
 @router.get("/config", response_model=ConfigResponse)

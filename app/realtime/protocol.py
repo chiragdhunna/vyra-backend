@@ -17,6 +17,9 @@ Client → server events
 ``scene.state``     {activity: str}   what the character is doing on screen
 ``ping``            {}
 ``vision.frame``    {jpeg_b64}   one small camera picture
+``session.start`` may carry ``can_stream: true``: lines then arrive sentence by
+sentence. Each ``assistant.audio`` has ``part`` (0, 1, ...), ``at`` (where its text
+starts in the line). ``tts.state`` still reports the line as a whole.
 ``session.start`` may carry ``can_hold: true``: the app understands
 ``tts.hold`` and ``tts.resume``.
 
@@ -32,6 +35,8 @@ Server → client events
 ``tts.resume``      {id}   false alarm: carry on from the same place
 ``scene.do``        {activity}   act this out now (dance, cook, ..., stop)
 ``vision.look``     {}   send one camera picture now
+``assistant.more``  {id, text, emotion}   the same line goes on; ``text`` is all of it so far
+``assistant.end``   {id}   no more audio is coming for this line
 ``error``           {message}
 ``pong``            {}
 """

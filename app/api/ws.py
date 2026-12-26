@@ -90,6 +90,7 @@ async def realtime(ws: WebSocket) -> None:
         greet=bool(start.get("greet", True)),
         client_stt=bool(start.get("client_stt", False)),
         can_hold=bool(start.get("can_hold", False)),
+        can_stream=bool(start.get("can_stream", False)),
         character_id=str(start.get("character") or "") or None,
         earlier=_earlier_turns(start.get("history")),
     )

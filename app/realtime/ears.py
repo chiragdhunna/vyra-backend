@@ -70,6 +70,34 @@ class VoiceDetector:
         return float(prob.ravel()[0])
 
 
+def is_hum(pcm: bytes, sample_rate: int) -> bool:
+    """Whether this is "mm-hm" with the mouth closed.
+
+    Speech recognisers write a hum down as "No" or "Um", which is a poor thing
+    to stop a story for. A closed mouth lets almost nothing through above
+    700 Hz, and hardly any real word is like that from start to end.
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return False
+    size = 512
+    audio = np.frombuffer(pcm, dtype="<i2").astype("float32")
+    frames = audio[: len(audio) // size * size].reshape(-1, size)
+    if len(frames) < 3:
+        return False
+    power = np.abs(np.fft.rfft(frames * np.hanning(size))) ** 2
+    pitch = np.fft.rfftfreq(size, 1 / sample_rate)
+    energy = power.sum(1)
+    if energy.max() <= 0:
+        return False
+    loud = power[energy > energy.max() * 0.08]
+    voice = (pitch >= 80) & (pitch < 4000)
+    bright = (pitch >= 700) & (pitch < 4000)
+    share = loud[:, bright].sum(1) / (loud[:, voice].sum(1) + 1e-9)
+    return bool(np.median(share) < 0.028)
+
+
 def build_detector(kind: str, sample_rate: int) -> Optional[VoiceDetector]:
     if kind.strip().lower() != "neural" or sample_rate != RATE:
         return None

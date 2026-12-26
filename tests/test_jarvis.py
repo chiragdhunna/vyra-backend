@@ -29,6 +29,7 @@ JPEG = base64.b64encode(b"\xff\xd8\xff\xe0 a tiny picture").decode()
 @pytest.mark.parametrize("text", [
     "Can you dance for me?", "dance", "Dance for me!", "and you dance.", "Please dance",
     "I want to see you dance", "Let's dance", "Start dancing now", "Could you do a little dance",
+    "Hey, dance for me.", "Okay so dance!", "Vyra, dance with me", "Hey Sora, dance", "He, Dans for me.",
 ])
 def test_asked_to_dance(text):
     assert requested_act(text) == "dance"
@@ -36,7 +37,7 @@ def test_asked_to_dance(text):
 
 @pytest.mark.parametrize("text", [
     "I can dance", "She will go to dance class", "My sister likes to dance",
-    "What should I cook?", "tell me about your day", "I started dance lessons",
+    "What should I cook?", "tell me about your day", "I started dance lessons", "She will dance with me", "He danced for me",
 ])
 def test_not_asked_to_dance(text):
     assert requested_act(text) is None
@@ -123,7 +124,7 @@ def test_real_detector_ignores_silence_and_tones():
 
 # ---------------------------------------------------------------- talking over
 class Voice(FakeTts):
-    async def synthesize(self, text, words=None):
+    async def synthesize(self, text, words=None, emotion=None):
         words.extend([i * 100, at] for i, at in enumerate([0, 5]))
         return b"mp3"
 

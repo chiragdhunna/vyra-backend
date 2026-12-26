@@ -34,7 +34,7 @@ def test_context_note_variants():
     assert "can't see" in away
 
 
-def test_context_and_instruction_land_in_system():
+def test_context_is_background_and_the_instruction_comes_last():
     messages = build_messages(
         turns(("user", "hi")),
         user_name="Chirag",
@@ -44,7 +44,10 @@ def test_context_and_instruction_land_in_system():
     system = messages[0]["content"]
     assert "Chirag" in system
     assert "present" in system
-    assert "Greet them first." in system
+    assert "Greet them first." not in system
+    assert messages[-1]["role"] == "user"
+    assert "Greet them first." in messages[-1]["content"]
+    assert messages[-2] == {"role": "user", "content": "hi"}
 
 
 def test_instruction_with_empty_history_becomes_user_message():

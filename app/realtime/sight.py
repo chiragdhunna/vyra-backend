@@ -20,6 +20,8 @@ from typing import Optional
 import httpx
 
 from ..config import Settings
+from ..local_ai import LocalAi, LocalAiError, get_local_ai
+from .eyes import PROMPT, SCHEMA, Seen, parse_seen
 
 logger = logging.getLogger("vyra.sight")
 
@@ -34,6 +36,18 @@ class SightEngine:
     """Interface: turn one JPEG into a one-line scene description."""
 
     name = "base"
+    watches = False  # quick enough to follow along all the time
+
+    async def watch(self, jpeg: bytes) -> Optional[Seen]:
+        """What they are doing right now."""
+        return None
+
+    async def warm_up(self) -> None:
+        """Get ready before the first picture arrives."""
+
+    async def answer(self, jpeg: bytes, question: str) -> Optional[str]:
+        """A close look, to answer something they asked."""
+        return None
 
     async def describe(self, jpeg: bytes) -> Optional[str]:
         raise NotImplementedError
@@ -73,6 +87,55 @@ class OllamaSight(SightEngine):
         await self._client.aclose()
 
 
+class LocalSight(SightEngine):
+    """The model on this PC's own graphics card."""
+
+    name = "local"
+    watches = True
+
+    def __init__(self, ai: LocalAi) -> None:
+        self._ai = ai
+        self.model = ai.model
+
+    async def warm_up(self) -> None:
+        try:
+            await self._ai.wake()
+        except LocalAiError as exc:
+            logger.warning("the local model is not available: %s", exc)
+
+    async def _ask(self, jpeg: bytes, text: str, **options) -> Optional[str]:
+        url = f"data:image/jpeg;base64,{base64.b64encode(jpeg).decode()}"
+        # Words first: they stay in the model's memory between pictures.
+        content = [
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]
+        try:
+            return await self._ai.complete([{"role": "user", "content": content}], **options)
+        except LocalAiError as exc:
+            logger.warning("could not look: %s", exc)
+            return None
+
+    async def watch(self, jpeg: bytes) -> Optional[Seen]:
+        raw = await self._ask(jpeg, PROMPT, schema=SCHEMA, max_tokens=200, temperature=0.0)
+        return parse_seen(raw) if raw else None
+
+    async def answer(self, jpeg: bytes, question: str) -> Optional[str]:
+        return await self._ask(
+            jpeg,
+            "This is a live picture of your friend on a video call. They just "
+            f'said: "{question}"\nReport what the picture shows that helps '
+            "answer them, in one or two plain factual sentences. If it cannot "
+            "be seen clearly, say so. Never guess who somebody is.",
+            max_tokens=90,
+            temperature=0.0,
+        )
+
+    async def describe(self, jpeg: bytes) -> Optional[str]:
+        seen = await self.watch(jpeg)
+        return seen.doing if seen else None
+
+
 class FakeSight(SightEngine):
     """Deterministic engine for tests."""
 
@@ -110,7 +173,8 @@ class Glimpse:
 def build_sight(settings: Settings) -> Optional[SightEngine]:
     model = settings.vision_llm_model.strip()
     if not model:
-        return None
+        ai = get_local_ai(settings) if settings.camera_sight else None
+        return LocalSight(ai) if ai else None
     if model == "fake":
         return FakeSight()
     return OllamaSight(host=settings.ollama_host, model=model)

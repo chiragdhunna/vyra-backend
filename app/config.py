@@ -32,6 +32,17 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 220  # replies are spoken, so short is right
     max_history_turns: int = 16  # user+assistant messages kept per request
 
+    # A small model on this PC's graphics card (see local_ai.py): the eyes, and
+    # the brain when the free online allowance runs out. Used only when its
+    # files are in local_ai_dir.
+    local_ai: bool = True
+    local_ai_dir: str = "local_ai"
+    local_ai_model: str = ""  # file name without .gguf; blank = the biggest
+    local_ai_port: int = 8011
+    local_ai_device: str = "auto"  # auto = a real graphics card or nothing
+    local_ai_context: int = 12288  # shared by looking and talking
+    local_ai_idle_seconds: int = 300  # then the graphics card is freed
+
     # OpenRouter: free models only. Connect at /setup; blank model = auto-pick.
     openrouter_api_key: str = ""
     openrouter_model: str = ""
@@ -73,6 +84,7 @@ class Settings(BaseSettings):
     vad_start_ms: int = 100  # sustained voice before we call it speech
     vad_end_silence_ms: int = 700  # pause length that ends the user's turn
     vad_min_utterance_ms: int = 300  # discard blips shorter than this
+    vad_early_ms: int = 320  # start working out their words this soon; 0 = off
     vad_pre_roll_ms: int = 480  # audio kept from just before speech started
     vad_min_rms: float = 0.010  # absolute floor (0..1 of full scale)
     vad_noise_multiplier: float = 3.0  # speech must exceed noise floor by this
@@ -110,6 +122,9 @@ class Settings(BaseSettings):
     # Empty = disabled. Frames never leave your LAN.
     vision_llm_model: str = ""  # moondream | llava | ... | fake (tests)
     vision_frame_interval_seconds: float = 20.0
+    # With the local model: keep watching, and remark on what changes.
+    watch_interval_seconds: float = 3.0
+    notice_cooldown_seconds: float = 40.0
 
     # --- Vision awareness (Jarvis mode) ---
     # She reacts to what the camera senses: welcomes you back after you step

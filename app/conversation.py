@@ -19,6 +19,8 @@ def context_note(
     vision: Optional[VisionContext] = None,
     activity: Optional[str] = None,
     glimpse: Optional[str] = None,
+    seen: Optional[str] = None,
+    cut_in: Optional[str] = None,
 ) -> str:
     """A short situational note appended to the system prompt."""
     lines = []
@@ -29,7 +31,9 @@ def context_note(
             "Camera glimpse (what you can currently see): "
             f"{glimpse} — use it naturally when relevant; don't narrate it."
         )
-    if vision is not None:
+    if seen:
+        lines.append(seen)
+    elif vision is not None:
         if vision.present and vision.smiling:
             lines.append("Camera sense: your friend is here right now, and they're smiling.")
         elif vision.present:
@@ -38,6 +42,8 @@ def context_note(
             lines.append("Camera sense: you can't see your friend at the moment.")
     if activity:
         lines.append(f"In your room right now you are {activity}.")
+    if cut_in:
+        lines.append(cut_in)
     return "\n".join(lines)
 
 
@@ -52,27 +58,22 @@ def build_messages(
     glimpse: Optional[str] = None,
     picture: Optional[str] = None,
     asked_to_look: bool = False,
+    seen: Optional[str] = None,
+    cut_in: Optional[str] = None,
 ) -> List[Message]:
     """Assemble the provider payload from history + context."""
     character = get_character(character_id)
     system, compact = system_prompt(character), compact_prompt(character)
-    note = context_note(user_name, vision, activity, glimpse)
+    note = context_note(user_name, vision, activity, glimpse, seen, cut_in)
     if note:
         system = f"{system}\nContext:\n{note}"
         compact = f"{compact}\n{note}"
 
     window = turns[-max_history_turns:] if max_history_turns > 0 else turns
 
-    # Greetings / proactive nudges arrive as an extra instruction. When the
-    # conversation already has turns, it rides along in the system prompt.
-    # But with ZERO turns (fresh session greeting), many instruct models —
-    # llama3.1 included — emit an immediate end-of-turn for a system-only
-    # prompt, producing an EMPTY reply. So with no history the instruction
-    # becomes the sole user-role message instead, which reliably generates.
-    if extra_instruction and window:
-        system = f"{system}\n\nRight now:\n{extra_instruction}"
-        compact = f"{compact}\n{extra_instruction}"
-
+    # Greetings and proactive nudges arrive as an extra instruction. It goes
+    # last, as a note about the present moment: buried in the system prompt,
+    # small models overlook it and simply say their previous line again.
     messages: List[Message] = [
         {"role": "system", "content": system, "compact": compact}
     ]
@@ -80,6 +81,14 @@ def build_messages(
         messages.append({"role": turn.role, "content": turn.content})
     if extra_instruction and not window:
         messages.append({"role": "user", "content": extra_instruction})
+    elif extra_instruction:
+        messages.append(
+            {
+                "role": "user",
+                "content": f"(A note to you, not something they said: {extra_instruction} "
+                "Say something new. Never repeat a line you already said.)",
+            }
+        )
     if picture:
         # Only the newest message carries a picture; old ones would mislead.
         if messages[-1]["role"] != "user":
@@ -106,6 +115,12 @@ class SessionHistory:
         self._turns.append(ChatTurn(role="user", content=text))
 
     def add_assistant(self, text: str) -> None:
+        # Picking up where they were cut off is still the same turn.
+        if self._turns and self._turns[-1].role == "assistant":
+            before = self._turns[-1].content
+            if before.endswith("..."):
+                self._turns.pop()
+                text = f"{before[:-3].rstrip()} {text}"
         self._turns.append(ChatTurn(role="assistant", content=text))
 
     def cut_short(self, heard: str) -> None:
@@ -114,6 +129,12 @@ class SessionHistory:
             self._turns.pop()
             if heard:
                 self.add_assistant(f"{heard}...")
+
+    def say_more(self, text: str) -> None:
+        """The reply being spoken has got longer; ``text`` is all of it."""
+        if self._turns and self._turns[-1].role == "assistant":
+            self._turns.pop()
+        self._turns.append(ChatTurn(role="assistant", content=text))
 
     @property
     def awaiting_reply(self) -> bool:
