@@ -93,6 +93,7 @@ def test_not_nodding_along(text):
 
 
 def test_a_hum_is_known_by_its_sound():
+    pytest.importorskip("numpy")  # comes with the speech recogniser
     import math
     import struct
 
