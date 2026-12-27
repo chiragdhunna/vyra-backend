@@ -45,7 +45,8 @@ def context_note(
         lines.append(
             "You have no picture of your friend right now. Never say or hint at "
             "where they are, what they are doing, wearing or holding, or how they "
-            "look, unless they told you. If it comes up, say you can't see them."
+            "look, unless they told you. Do not mention this either; just talk. "
+            "Only if they ask what you see, say you can't see them."
         )
     if activity:
         lines.append(f"In your room right now you are {activity}.")
