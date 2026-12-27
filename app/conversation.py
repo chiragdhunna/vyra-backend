@@ -21,6 +21,7 @@ def context_note(
     glimpse: Optional[str] = None,
     seen: Optional[str] = None,
     cut_in: Optional[str] = None,
+    blind: bool = False,
 ) -> str:
     """A short situational note appended to the system prompt."""
     lines = []
@@ -40,6 +41,12 @@ def context_note(
             lines.append("Camera sense: your friend is here right now.")
         else:
             lines.append("Camera sense: you can't see your friend at the moment.")
+    if blind:
+        lines.append(
+            "You have no picture of your friend right now. Never say or hint at "
+            "where they are, what they are doing, wearing or holding, or how they "
+            "look, unless they told you. If it comes up, say you can't see them."
+        )
     if activity:
         lines.append(f"In your room right now you are {activity}.")
     if cut_in:
@@ -60,11 +67,12 @@ def build_messages(
     asked_to_look: bool = False,
     seen: Optional[str] = None,
     cut_in: Optional[str] = None,
+    blind: bool = False,
 ) -> List[Message]:
     """Assemble the provider payload from history + context."""
     character = get_character(character_id)
     system, compact = system_prompt(character), compact_prompt(character)
-    note = context_note(user_name, vision, activity, glimpse, seen, cut_in)
+    note = context_note(user_name, vision, activity, glimpse, seen, cut_in, blind)
     if note:
         system = f"{system}\nContext:\n{note}"
         compact = f"{compact}\n{note}"

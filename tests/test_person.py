@@ -60,6 +60,7 @@ def test_tags_are_never_spoken():
     "raw,emotion",
     [("That is really sad to hear. [emotion: sad]", "sad"),
      ("That is really sad to hear. [sad]", "sad"),
+     ("[sad] That is really sad to hear.", "sad"),
      ("<think>hmm. what now.</think>That is really sad to hear.", None),
      ("That is really sad to hear. [emotion: sa", None)],
 )
@@ -403,9 +404,151 @@ async def test_a_stalled_voice_is_overtaken(monkeypatch, runs, expected, unused)
     assert words == ([[0, 0]] if expected else [])
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("dropped", [0, 1])
+async def test_a_silent_voice_service_is_given_up_on(monkeypatch, dropped):
+    from app.realtime import tts
+
+    monkeypatch.setattr(tts, "_LAST_WAIT", 0.1)
+    runs = [(0, OSError())] * dropped + [(9, b"late")] * (3 - dropped)
+    voice, _ = _edge(monkeypatch, *runs)
+    began = time.monotonic()
+    assert await voice.synthesize("hi", []) is None
+    assert time.monotonic() - began < 1
+
+
+# ------------------------------------------------- a reply is always heard
+class SlowVoice(Timed):
+    async def synthesize(self, text, words=None, emotion=None):
+        await asyncio.sleep(0.2)
+        return await super().synthesize(text, words, emotion)
+
+
+@pytest.fixture
+def impatient(monkeypatch):
+    from app.realtime import session
+
+    monkeypatch.setattr(session, "_PATIENCE", 0.5)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("gap", [0.1, 0.2, 0.3])
+async def test_someone_who_keeps_talking_still_gets_an_answer(impatient, gap):
+    """A real call: 24 things heard, 2 replies finished."""
+    session, sent = await call(Talker(gap=0.02), tts=SlowVoice())
+    for i in range(12):
+        await session._on_speech_start()
+        await asyncio.sleep(0.05)
+        await session._handle_user_final(f"and here is thing number {i}")
+        await asyncio.sleep(gap)
+        if of(sent, "assistant.audio"):
+            break
+    assert of(sent, "assistant.audio") and i <= 8
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_what_came_meanwhile_is_answered_next(impatient):
+    brain = Talker("[happy] Hey, there you are.", "[happy] It is nearly six.")
+    session, sent = await call(brain, tts=SlowVoice())
+    await session.on_user_text("hello")
+    session._owed_since -= 1
+    await session._handle_user_final("hello?")  # any reply answers this
+    await session.on_user_text("what time is it")
+    await _until(lambda: of(sent, "assistant.end"))
+    assert len(brain.asked) == 1 and not of(sent, "tts.interrupt")
+    await session.on_tts_state(True, session._say_id)
+    await session.on_tts_state(False, session._say_id)
+    await _until(lambda: len(of(sent, "assistant.end")) == 2)
+    assert [(t.role, t.content) for t in session.history.turns] == [
+        ("user", "hello"), ("assistant", "Hey, there you are."),
+        ("user", "what time is it"), ("assistant", "It is nearly six."),
+    ]
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_words_understood_late_are_not_an_interruption():
+    class SlowEars(Ears):
+        async def transcribe(self, pcm, rate):
+            await asyncio.sleep(0.3)
+            return await super().transcribe(pcm, rate)
+
+    session, sent = await call(Talker(), SlowEars("Tell me about the desert."), vad_early_ms=0)
+    await session.on_user_text("hello")
+    await _until(lambda: of(sent, "assistant.end"))
+    await session.on_audio(tone(200) + silence(300))
+    await asyncio.sleep(0.05)
+    await session.on_tts_state(True, session._say_id)
+    await _until(lambda: of(sent, "user.final"))
+    await asyncio.sleep(0.05)
+    assert not of(sent, "tts.interrupt") and session.state == protocol.SPEAKING
+    await session.on_tts_state(False, session._say_id)
+    await _until(lambda: len(of(sent, "assistant.end")) == 2)
+    assert session.history.turns[-2].content == "Tell me about the desert."
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_a_line_is_never_left_paused():
+    """The sound began just as they were asked to hold it."""
+    session, sent = await call(Talker())
+    await session.on_user_text("hello")
+    await _until(lambda: of(sent, "assistant.end"))
+    await session.on_audio(tone(200))
+    assert of(sent, "tts.hold")
+    await session.on_tts_state(True, session._say_id)  # forgets the half-heard noise
+    session._held_at -= 2
+    await session.on_audio(silence(100))
+    assert of(sent, "tts.resume") and not of(sent, "tts.interrupt")
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_wait_still_means_wait(impatient):
+    brain = Talker()
+    session, sent = await call(brain, tts=SlowVoice())
+    await session.on_user_text("tell me about your day")
+    session._owed_since -= 1
+    await session._handle_user_final("No wait, tell me about Kaito.")
+    await _until(lambda: of(sent, "assistant.end"))
+    assert len(brain.asked) == 2 or "Kaito" in brain.asked[-1][-1]["content"]
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_noticing_a_smile_never_replaces_an_answer():
+    brain = Talker(gap=0.05)
+    session, sent = await call(brain)
+    await session.on_user_text("how are you")
+    await asyncio.sleep(0.02)
+    await session._say_instruction("They smiled.", proactive=True)
+    await _until(lambda: of(sent, "assistant.end"))
+    assert len(brain.asked) == 1 and "smiled" not in str(brain.asked)
+    await session.close()
+
+
 # ------------------------------------------------------------------ eyes
 def seen(activity, doing="", mood="neutral", ago=0.0):
     return Seen(doing or activity, activity, mood, time.monotonic() - ago)
+
+
+@pytest.mark.anyio
+async def test_without_a_picture_they_are_told_not_to_make_one_up():
+    brain = Talker()
+    session, sent = await call(brain, sight=Eyes(seen("eating", "eating noodles")))
+    await session.on_user_text("I just got home")
+    await _until(lambda: len(brain.asked) == 1)
+    assert "You have no picture" in brain.asked[0][0]["content"]
+    await session.on_vision_frame(JPEG)
+    await _until(lambda: session._journal.fresh())
+    await _until(lambda: of(sent, "assistant.end"))
+    await session.on_tts_state(True, session._say_id)
+    await session.on_tts_state(False, session._say_id)
+    await session.on_user_text("so how was your day")
+    await _until(lambda: len(brain.asked) == 2)
+    assert "You have no picture" not in brain.asked[1][0]["content"]
+    await session.close()
 
 
 def test_journal_waits_for_a_second_look():

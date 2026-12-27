@@ -144,6 +144,16 @@ _LISTENING_NOISE = re.compile(
 _MISHEARD_HUM = {"no", "um", "hum", "mom", "mum", "now", "one", "yum", "ohm", "oh", "m"}
 
 
+# How long someone waits for an answer before the one being made is kept,
+# whatever else is said meanwhile. Until then their words are one thought.
+_PATIENCE = 5.0
+# Checking whether anyone is there. Any reply at all answers that.
+_KNOCKING = set("hello hi hey okay ok yeah can you hear me are there anyone".split())
+_WAIT = re.compile(
+    r"^\W*(?:no|wait|stop|never ?mind|shut up|(?:be )?quiet|hold on|hang on)\b", re.IGNORECASE
+)
+
+
 def just_listening(text: str) -> bool:
     """Whether they were only nodding along ("mm-hm", "yeah", "haha")."""
     return bool(_LISTENING_NOISE.match(text.strip().replace("\u2019", "'")))
@@ -228,6 +238,8 @@ class RealtimeSession:
         self._last_notice = time.monotonic()
         self._news: Optional[Tuple[str, float]] = None
         self._cut_in: Optional[str] = None  # what they talked over
+        self._owed_since: Optional[float] = None  # they spoke, and heard nothing yet
+        self._later: List[str] = []  # said while a reply was on its way
         self._rest: Optional[Tuple[str, str, Optional[str]]] = None
         self._watching: Optional[asyncio.Task] = None
         # Two sentences ahead is plenty; the voice service balks at a crowd.
@@ -239,6 +251,7 @@ class RealtimeSession:
         )
         self._frame = ""  # newest camera picture, base64; never stored
         self._frame_at = 0.0
+        self._saw_picture = False
         self._frame_came = asyncio.Event()
 
         # When their voice is really sounding, and how much of it was heard.
@@ -369,7 +382,7 @@ class RealtimeSession:
                 if self._utterances.full():
                     self._utterances.get_nowait()
                 self._utterances.put_nowait(
-                    (payload, self._said_meanwhile(), self._take_early())
+                    (payload, self._said_meanwhile(), self._take_early(), now)
                 )
         await self._judge_hold(now)
 
@@ -397,12 +410,24 @@ class RealtimeSession:
     async def _hold(self) -> None:
         self._held_at = time.monotonic()
         self._held_mark = None
-        self._vad.end_sooner(400)
+        if self._playing_since is not None:
+            self._vad.end_sooner(400)
         await self._send(protocol.event("tts.hold", id=self._say_id))
 
     async def _judge_hold(self, now: float) -> None:
         if self._held_at is None or now - self._held_at < 0.35:
             return  # the pause needs a moment to reach the phone and the room
+        if (
+            now - self._held_at > 1.5
+            and not self._vad.in_speech
+            and not self._transcribing
+            and self._utterances.empty()
+        ):
+            # Whoever it was has gone quiet, and nothing is left to decide.
+            await self._carry_on()
+            return
+        if self._playing_since is None:
+            return  # nothing was heard yet, so there is nothing to interrupt
         if self._held_mark is None:
             self._held_mark = self._vad.voiced_ms
         elif self._vad.voiced_ms - self._held_mark >= 200:
@@ -421,16 +446,17 @@ class RealtimeSession:
             return
         logger.info("false alarm; carrying on")
         self._drop_hold()
-        self._vad.false_alarm()
+        if self._playing_since is not None:
+            self._vad.false_alarm()
         self._restart_speak_timeout()
         await self._send(protocol.event("tts.resume", id=self._say_id))
 
     async def _hearing_loop(self) -> None:
         while not self._closed:
-            pcm, said, early = await self._utterances.get()
+            pcm, said, early, ended = await self._utterances.get()
             self._transcribing = True
             try:
-                heard = await self._on_utterance(pcm, said, early)
+                heard = await self._on_utterance(pcm, said, early, ended)
                 if not heard:
                     await self._resume_if_unanswered()
             except Exception:  # noqa: BLE001 - one bad utterance, keep listening
@@ -466,7 +492,8 @@ class RealtimeSession:
         """Final transcript from the phone (client-STT mode) or typed text."""
         text = text.strip()[:2000]
         if text:
-            await self._handle_user_final(text)
+            logger.info("read: %r", text)
+            await self._handle_user_final(text, typed=True)
 
     def on_scene(self, activity: str) -> None:
         """What the character is visibly doing in the app's room."""
@@ -539,6 +566,9 @@ class RealtimeSession:
 
     async def on_vision_frame(self, jpeg_b64: str) -> None:
         """One small camera picture. Only the newest is kept, in memory."""
+        if not self._saw_picture:
+            self._saw_picture = True
+            logger.info("the first camera picture of this call arrived")
         if self._sees and 0 < len(jpeg_b64) <= 700_000 and _is_jpeg(jpeg_b64):
             self._keep_frame(jpeg_b64)
         elif self._own_eyes and 0 < len(jpeg_b64) <= 700_000 and _is_jpeg(jpeg_b64):
@@ -590,6 +620,7 @@ class RealtimeSession:
         if line is not None and line != self._say_id:
             return  # late news about a line that was already cut off
         if playing:
+            self._owed_since = None
             if self.state == protocol.SPEAKING:
                 # Sound starts now, not when we sent the words. Until it does
                 # there is no echo, so they can still cut in freely.
@@ -609,6 +640,8 @@ class RealtimeSession:
                 self._deaf_until = time.monotonic() + self._settings.echo_tail_seconds
                 self._vad.reset()
             await self._end_speaking()
+            self._owed_since = None
+            self._answer_the_rest()
 
     async def on_mic_state(self, muted: bool) -> None:
         self.muted = muted
@@ -627,7 +660,10 @@ class RealtimeSession:
         self._last_activity = time.monotonic()
         await self._ask_for_picture()
         if self.state == protocol.SPEAKING:
-            if self._playing_since is not None and self._can_hold:
+            # Before the first sound this only keeps the reply waiting. Throwing
+            # it away at every noise meant that in a lively room, or with
+            # someone who talks a lot, no reply was ever heard.
+            if self._can_hold:
                 if self._held_at is None:
                     await self._hold()
             else:
@@ -642,6 +678,7 @@ class RealtimeSession:
         pcm: bytes,
         said: str = "",
         early: Optional["asyncio.Task[str]"] = None,
+        ended: Optional[float] = None,
     ) -> bool:
         """Returns whether anything was actually said."""
         if self._stt is None:
@@ -686,7 +723,7 @@ class RealtimeSession:
             return False
         logger.info("heard (%.1fs): %r", len(pcm) / 2 / self._sample_rate, text)
         await self._send(protocol.event("user.final", text=text))
-        await self._handle_user_final(text)
+        await self._handle_user_final(text, ended=ended)
         return True
 
     def _nodding_along(self) -> bool:
@@ -712,18 +749,74 @@ class RealtimeSession:
             return False
         return sum(word in said for word in heard) / len(heard) >= 0.8
 
-    async def _handle_user_final(self, text: str) -> None:
+    def _reply_is_near(self) -> bool:
+        """They have waited a while, and the answer is about to be heard."""
+        if self._owed_since is None or self._playing_since is not None:
+            return False
+        if time.monotonic() - self._owed_since < _PATIENCE:
+            return False
+        return self.state == protocol.SPEAKING or (
+            self._think_task is not None and not self._think_task.done()
+        )
+
+    async def _keep_for_later(self, text: str, typed: bool) -> None:
+        """Starting over again would leave them in silence even longer."""
+        logger.info("a reply is about to be heard, so this waits its turn")
+        act = requested_act(text)
+        if act:
+            await self._do(act)
+        if typed or act or not set(_words_of(text)) <= _KNOCKING:
+            self._later.append(text)
+        if (
+            self._held_at is not None
+            and not self._vad.in_speech
+            and self._utterances.empty()
+        ):
+            await self._carry_on()
+
+    def _answer_the_rest(self) -> None:
+        """Now that the reply was heard, turn to what they added meanwhile."""
+        if not self._later or self.muted:
+            return
+        if self._think_task is not None and not self._think_task.done():
+            return
+        text = " ".join(self._later)
+        self._later = []
+        self.history.add_user(text)
+        self._owed_since = time.monotonic()
+        self._think_task = asyncio.ensure_future(self._think(look=needs_eyes(text)))
+
+    async def _handle_user_final(
+        self, text: str, typed: bool = False, ended: Optional[float] = None
+    ) -> None:
         self._nudges = 0
         self._nudge_gap = self._settings.proactive_idle_seconds * self._rng.uniform(
             0.8, 1.3
         )
         self._greeted = True  # they spoke first; skip the scripted greeting
         self._last_activity = time.monotonic()
+        # Working out words takes a moment. If we began to speak meanwhile, they
+        # were not talking over us.
+        before_us = (
+            ended is not None
+            and self._playing_since is not None
+            and ended < self._playing_since
+        )
+        if (before_us or self._reply_is_near()) and not _WAIT.match(text):
+            await self._keep_for_later(text, typed)
+            return
+        if self._owed_since is not None and self._playing_since is None:
+            logger.info("they added something before my reply; thinking again")
         if self.state == protocol.SPEAKING:
             await self._barge_in()
         self._cancel_think()
         self._unsaid = self._rest = self._news = None
+        for earlier in self._later:
+            self.history.add_user(earlier)
+        self._later = []
         self.history.add_user(text)
+        if self._owed_since is None:
+            self._owed_since = time.monotonic()
         act = requested_act(text)
         if act:
             await self._do(act)
@@ -763,8 +856,11 @@ class RealtimeSession:
         """Never start talking over someone who is mid-sentence."""
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and (
-            self._transcribing
-            or not self._utterances.empty()
+            (
+                (self._transcribing or not self._utterances.empty())
+                # After a long wait, speak in the first gap there is.
+                and not self._reply_is_near()
+            )
             or (self._vad.in_speech and time.monotonic() - self._last_audio < 2.0)
         ):
             await asyncio.sleep(0.03)
@@ -803,6 +899,7 @@ class RealtimeSession:
             asked_to_look=look,
             seen=seen,
             cut_in=cut_in,
+            blind=self._own_eyes and not self._journal.fresh() and not look,
         )
         if self._can_stream:
             await self._think_aloud(
@@ -1071,6 +1168,12 @@ class RealtimeSession:
         proactive: bool,
         gesture: Optional[str] = None,
     ) -> None:
+        if (
+            self._owed_since is not None
+            and self._think_task is not None
+            and not self._think_task.done()
+        ):
+            return  # they asked something; answering that comes first
         self._cancel_think()
         self._think_task = asyncio.ensure_future(
             self._think(extra_instruction=instruction, gesture=gesture)
@@ -1164,7 +1267,9 @@ class RealtimeSession:
                 max(self._settings.speak_timeout_seconds, len(self._spoken) / 9 + 12)
             )
             logger.warning("speak timeout — phone never reported TTS finish")
+            self._speak_timeout_task = None  # or ending would cancel this too
             await self._end_speaking()
+            self._answer_the_rest()
 
         self._speak_timeout_task = asyncio.ensure_future(_timeout())
 

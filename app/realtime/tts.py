@@ -11,6 +11,7 @@ Word timings travel with the audio so the app can move the lips to them.
 
 import asyncio
 import logging
+import time
 from typing import List, Optional, Tuple
 
 from ..characters import Character, get_character
@@ -50,6 +51,7 @@ _FRAME_BYTES, _FRAME_MS = 144, 24
 _BREATH_MS = 240  # silence left after the last word
 _STALL_SECONDS = 1.2  # it usually speaks within 0.7; one in ten or so hangs
 _LINES = 3
+_LAST_WAIT = 2.5  # with every line silent, how long until we give up on them
 
 
 def trim_tail(audio: bytes, spoken_until_ms: float) -> bytes:
@@ -82,7 +84,8 @@ class EdgeTts(TtsEngine):
             )
         except Exception as exc:  # noqa: BLE001 - voice must never kill a turn
             logger.warning(
-                "edge-tts failed (%s) — phone will fall back to device TTS", exc
+                "edge-tts failed (%s) — phone will fall back to device TTS",
+                str(exc) or type(exc).__name__,
             )
             return None
 
@@ -115,6 +118,22 @@ class EdgeTts(TtsEngine):
                 )
                 if newest.done() and newest.exception() is None:
                     break
+            # Better the phone's own voice now than this one much later.
+            give_up = time.monotonic() + _LAST_WAIT
+            while not sound.is_set() and not any(
+                t.done() and t.exception() is None for t in tasks
+            ):
+                silent = [t for t in tasks if not t.done()]
+                left = give_up - time.monotonic()
+                if not silent:
+                    break  # all of them failed; the reason is raised below
+                if left <= 0:
+                    raise RuntimeError("every line stayed silent")
+                await asyncio.wait(
+                    [listening, *silent],
+                    timeout=left,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
             error: Optional[BaseException] = None
             for finished in asyncio.as_completed(tasks):
                 try:

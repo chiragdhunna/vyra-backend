@@ -78,7 +78,7 @@ class TestSight:
         from app.config import Settings
         from app.realtime.sight import build_sight
 
-        assert build_sight(Settings(vision_llm_model="")) is None
+        assert build_sight(Settings(vision_llm_model="", local_ai=False)) is None
 
     def test_fake_sight_describes(self):
         import asyncio

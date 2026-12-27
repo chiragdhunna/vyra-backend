@@ -12,6 +12,7 @@ from ..acts import parse_act
 from ..personality import clean_spoken, parse_emotion, EMOTIONS
 
 _TAG = re.compile(r"[\[(]\s*(emotion|tag|mood|do)\s*[:=]\s*([a-zA-Z ]+?)\s*[\])]", re.IGNORECASE)
+_BARE = re.compile(r"\[\s*(" + "|".join(map(re.escape, EMOTIONS)) + r")\s*\]", re.IGNORECASE)
 _END = re.compile(r"[.!?\u2026]+[\"'\u201d\u2019)]*(?=\s)")
 _SHORT_FORMS = re.compile(r"\b(?:mr|mrs|ms|dr|st|vs|etc|e\.g|i\.e|a\.m|p\.m|no)\.$", re.IGNORECASE)
 _SHORTEST = 18  # characters; "Oh no." alone would sound clipped
@@ -44,6 +45,10 @@ class Sentences:
             self.act = act or self.act
         return ""
 
+    def _note_bare(self, match: "re.Match[str]") -> str:
+        self.emotion = match.group(1).lower()
+        return ""
+
     def _take(self, final: bool) -> List[str]:
         if "<think>" in self._text:
             if "</think>" not in self._text:
@@ -52,6 +57,7 @@ class Sentences:
                 return []
             self._text = re.sub(r"<think>.*?</think>", "", self._text, flags=re.DOTALL)
         self._text = _TAG.sub(self._note, self._text)
+        self._text = _BARE.sub(self._note_bare, self._text)  # "[happy] Hey."
         ready, held = self._text, ""
         if not final:
             # Something in brackets may be a tag that has only half arrived.

@@ -209,13 +209,14 @@ async def test_late_news_about_an_old_line_is_ignored():
 
 
 @pytest.mark.anyio
-async def test_a_line_cut_before_it_sounded_is_said_after_a_cough():
+async def test_a_cough_before_a_line_sounds_only_delays_it():
     session, sent = await call(Brain(), Ears(""))
     await session.on_user_text("hello")
     await _until(lambda: said(sent))
     await session.on_audio(tone(200) + silence(300))
-    await _until(lambda: len(said(sent)) == 2)
-    assert said(sent) == ["Sure thing."] * 2
+    await _until(lambda: "tts.resume" in kinds(sent))
+    assert kinds(sent) == ["tts.hold", "tts.resume"]
+    assert said(sent) == ["Sure thing."]
     assert [t.content for t in session.history.turns] == ["hello", "Sure thing."]
     await session.close()
 
