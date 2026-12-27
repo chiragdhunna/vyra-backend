@@ -17,7 +17,7 @@ logger = logging.getLogger("vyra.auto")
 
 # How long a friend may stare at you before saying anything. Past this, the
 # model on this PC starts too, and whoever speaks first is heard.
-_PATIENCE = 2.5
+_PATIENCE = 0.7
 _RESTING = "Every free brain is resting after an error. Try again in a minute."
 
 

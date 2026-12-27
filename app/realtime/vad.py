@@ -122,10 +122,25 @@ class VadStream:
         """Speech heard so far, counted from the start of the call."""
         return self._voiced_total * self._frame_ms
 
+    @property
+    def silence_ms(self) -> int:
+        """How long they have paused, while in the middle of an utterance."""
+        return self._silence_run * self._frame_ms if self._in_speech else 0
+
+    def finish(self) -> bytes:
+        """They are done; hand over what they said without waiting longer."""
+        utterance = b"".join(self._utterance)
+        self._reset_speech()
+        return utterance
+
     def reset(self) -> None:
         """Forget anything half-heard (mic muted, stream stopped)."""
         self._buffer = b""
         self._reset_speech()
+
+    @property
+    def barging(self) -> bool:
+        return self._barge_mode
 
     @property
     def in_speech(self) -> bool:

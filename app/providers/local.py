@@ -34,4 +34,17 @@ class LocalProvider(LLMProvider):
         return text
 
     async def chat_stream(self, messages: List[Message]) -> AsyncIterator[str]:
-        yield await self.chat(messages)
+        said = False
+        try:
+            async for piece in self._ai.stream(
+                wire_messages(messages, compact=True),
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+                slot=1,
+            ):
+                said = said or bool(piece.strip())
+                yield piece
+        except LocalAiError as exc:
+            raise ProviderError(str(exc)) from exc
+        if not said:
+            raise ProviderError("the local model had nothing to say")

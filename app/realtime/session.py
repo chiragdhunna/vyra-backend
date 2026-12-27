@@ -51,6 +51,7 @@ from . import protocol
 from .aloud import Sentences, mp3_ms
 from .ears import FRAME_MS, build_detector, is_hum
 from .eyes import BUSY, Journal
+from .openers import BLIND, LOOKING, openers, without_repeat
 from .sight import Glimpse, SightEngine
 from .stt import SttEngine
 from .tts import TtsEngine
@@ -124,12 +125,6 @@ def echoes(heard: str, said: str) -> bool:
                 return True
     return False
 
-
-_LOOKING = (
-    "Hang on, let me see.",
-    "Hold on, let me look properly.",
-    "Wait, let me have a look.",
-)
 
 # What people say to show they are listening. It is not a bid for the floor.
 _LISTENING_NOISE = re.compile(
@@ -240,6 +235,13 @@ class RealtimeSession:
         self._cut_in: Optional[str] = None  # what they talked over
         self._owed_since: Optional[float] = None  # they spoke, and heard nothing yet
         self._later: List[str] = []  # said while a reply was on its way
+        self._quiet_since: Optional[float] = None  # when they stopped talking
+        self._pause_ms = 0
+        self._speech_began = 0.0
+        # Only the opening words are out; the answer itself is still coming.
+        self._opening = False
+        self._openers: List[str] = []  # the last few, so as not to repeat them
+        self._opened_at = 0.0
         self._rest: Optional[Tuple[str, str, Optional[str]]] = None
         self._watching: Optional[asyncio.Task] = None
         # Two sentences ahead is plenty; the voice service balks at a crowd.
@@ -370,6 +372,7 @@ class RealtimeSession:
         if self._tail_until and now >= self._tail_until:
             self._tail_until = 0.0
             self._vad.set_barge_mode(False)
+        self._pause_ms = max(self._vad.silence_ms, self._settings.vad_quick_end_ms)
         for kind, payload in self._vad.feed(pcm):
             if kind == SPEECH_START:
                 self._began_at = self._played_ms()
@@ -377,18 +380,40 @@ class RealtimeSession:
             elif kind == SPEECH_PAUSE:
                 self._start_early(payload)
             elif kind == SPEECH_END:
-                # Transcribing takes about a second. Doing it here would hold
-                # up everything else the phone is saying meanwhile.
-                if self._utterances.full():
-                    self._utterances.get_nowait()
-                self._utterances.put_nowait(
-                    (payload, self._said_meanwhile(), self._take_early(), now)
-                )
+                self._they_finished(payload, now)
+        if self._sounds_finished():
+            self._they_finished(self._vad.finish(), now)
         await self._judge_hold(now)
+
+    def _they_finished(self, pcm: bytes, now: float) -> None:
+        self._quiet_since = now - self._pause_ms / 1000
+        # Transcribing takes a moment. Doing it here would hold up everything
+        # else the phone is saying meanwhile.
+        if self._utterances.full():
+            self._utterances.get_nowait()
+        self._utterances.put_nowait(
+            (pcm, self._said_meanwhile(), self._take_early(), now)
+        )
+
+    def _sounds_finished(self) -> bool:
+        """A whole sentence and a short pause: people answer right there. The
+        longer wait is for those who stop halfway through a thought."""
+        quick = self._settings.vad_quick_end_ms
+        if not quick or self._early is None or self._vad.silence_ms < quick:
+            return False
+        voiced, task = self._early
+        if voiced != self._vad.voiced_ms or not task.done():
+            return False
+        if task.cancelled() or task.exception() is not None:
+            return False
+        text = task.result().strip()
+        return bool(text) and not sounds_unfinished(text)
 
     # Most pauses this long are the end, so their words are worked out while we
     # wait to be sure. If they carry on, that work is simply thrown away.
     def _start_early(self, pcm: bytes) -> None:
+        if self._tts is not None:
+            self._tts.prepare()
         if self._stt is None or self._transcribing:
             return
         if self._early is not None and not self._early[1].done():
@@ -426,7 +451,7 @@ class RealtimeSession:
             # Whoever it was has gone quiet, and nothing is left to decide.
             await self._carry_on()
             return
-        if self._playing_since is None:
+        if not self._being_heard():
             return  # nothing was heard yet, so there is nothing to interrupt
         if self._held_mark is None:
             self._held_mark = self._vad.voiced_ms
@@ -447,7 +472,9 @@ class RealtimeSession:
         logger.info("false alarm; carrying on")
         self._drop_hold()
         if self._playing_since is not None:
-            self._vad.false_alarm()
+            if self._vad.barging and not self._opening:
+                self._vad.false_alarm()
+            self._vad.set_barge_mode(True)
         self._restart_speak_timeout()
         await self._send(protocol.event("tts.resume", id=self._say_id))
 
@@ -620,7 +647,8 @@ class RealtimeSession:
         if line is not None and line != self._say_id:
             return  # late news about a line that was already cut off
         if playing:
-            self._owed_since = None
+            if not self._opening:
+                self._owed_since = None
             if self.state == protocol.SPEAKING:
                 # Sound starts now, not when we sent the words. Until it does
                 # there is no echo, so they can still cut in freely.
@@ -628,9 +656,18 @@ class RealtimeSession:
                 if self._playing_since is None:
                     self._playing_since = time.monotonic()
                     self._held_total = 0.0
+                self._restart_speak_timeout()
+                if (
+                    self._can_hold
+                    and self._vad.in_speech
+                    and time.monotonic() - self._speech_began > 0.5
+                ):
+                    # Talking since before our sound: we both started at once.
+                    if self._held_at is None:
+                        await self._hold()
+                    return
                 self._vad.set_barge_mode(True)
                 self._vad.expect_echo()
-                self._restart_speak_timeout()
         else:
             if self.state == protocol.SPEAKING and self._neural:
                 # Keep listening through the ringing, only a little stricter:
@@ -657,7 +694,9 @@ class RealtimeSession:
     # Speech events
     # ------------------------------------------------------------------ #
     async def _on_speech_start(self) -> None:
-        self._last_activity = time.monotonic()
+        self._last_activity = self._speech_began = time.monotonic()
+        if self._tts is not None:
+            self._tts.prepare()  # by the time they finish, it is ready
         await self._ask_for_picture()
         if self.state == protocol.SPEAKING:
             # Before the first sound this only keeps the reply waiting. Throwing
@@ -749,9 +788,13 @@ class RealtimeSession:
             return False
         return sum(word in said for word in heard) / len(heard) >= 0.8
 
+    def _being_heard(self) -> bool:
+        """Our answer is sounding, not merely the "Hmm" before it."""
+        return self._playing_since is not None and not self._opening
+
     def _reply_is_near(self) -> bool:
         """They have waited a while, and the answer is about to be heard."""
-        if self._owed_since is None or self._playing_since is not None:
+        if self._owed_since is None or self._being_heard():
             return False
         if time.monotonic() - self._owed_since < _PATIENCE:
             return False
@@ -799,13 +842,13 @@ class RealtimeSession:
         # were not talking over us.
         before_us = (
             ended is not None
-            and self._playing_since is not None
+            and self._being_heard()
             and ended < self._playing_since
         )
         if (before_us or self._reply_is_near()) and not _WAIT.match(text):
             await self._keep_for_later(text, typed)
             return
-        if self._owed_since is not None and self._playing_since is None:
+        if self._owed_since is not None and not self._being_heard():
             logger.info("they added something before my reply; thinking again")
         if self.state == protocol.SPEAKING:
             await self._barge_in()
@@ -822,7 +865,9 @@ class RealtimeSession:
             await self._do(act)
         wait = self._settings.unfinished_pause_seconds if sounds_unfinished(text) else 0.0
         self._think_task = asyncio.ensure_future(
-            self._think(look=needs_eyes(text), wait=wait)
+            self._think(
+                look=needs_eyes(text), wait=wait, opener=None if typed else (text, bool(act))
+            )
         )
 
     async def _do(self, act: str) -> None:
@@ -874,14 +919,22 @@ class RealtimeSession:
         gesture: Optional[str] = None,
         look: bool = False,
         wait: float = 0.0,
+        opener: Optional[Tuple[str, bool]] = None,
     ) -> None:
         if wait:
             await asyncio.sleep(wait)
+        opening = self._pick_opener(*opener) if opener and not look else None
         await self._set_state(protocol.THINKING)
         seen = None
         if self._own_eyes:
+            if self._watching is not None and self._journal.fresh():
+                self._watching.cancel()  # one graphics card; answering comes first
             picture = None
             seen = await self._look_out_loud() if look else None
+            if look and not self._frame and not self._journal.fresh():
+                await self._until_quiet()
+                await self._say(self._rng.choice(BLIND), "thinking")
+                return
             seen = " ".join(filter(None, (self._journal.note(), seen))) or None
         else:
             picture = await self._picture()
@@ -900,10 +953,14 @@ class RealtimeSession:
             seen=seen,
             cut_in=cut_in,
             blind=self._own_eyes and not self._journal.fresh() and not look,
+            opened=opening[0] if opening else None,
         )
         if self._can_stream:
             await self._think_aloud(
-                messages, proactive=extra_instruction is not None, gesture=gesture
+                messages,
+                proactive=extra_instruction is not None,
+                gesture=gesture,
+                opening=opening,
             )
             return
         try:
@@ -939,14 +996,49 @@ class RealtimeSession:
             gesture=gesture or pick_gesture(text),
         )
 
+    def _pick_opener(self, heard: str, act: bool) -> Optional[Tuple[str, str]]:
+        """Something to say at once, if it is ready and was not just said."""
+        if not self._can_stream or time.monotonic() - self._opened_at < 4.0:
+            return None
+        fitting = [
+            (text, mood)
+            for text, mood in openers(heard, act)
+            if text not in self._openers[-2:] and self._tts.has(text, mood)
+        ]
+        if not fitting:
+            return None
+        choice = self._rng.choice(fitting)
+        self._openers = self._openers[-7:] + [choice[0]]
+        self._opened_at = time.monotonic()
+        return choice
+
+    async def _open_with(self, text: str, mood: str) -> float:
+        """Says the opening words; returns how long they last."""
+        await self._begin_line(text, mood, False, None)
+        self._opening = True
+        words: list = []
+        audio = await self._tts.synthesize(text, words, mood)
+        self._words = words
+        await self._send(
+            protocol.event(
+                "assistant.audio", id=self._say_id, part=0, at=0, text=text, format="mp3",
+                audio_b64=base64.b64encode(audio).decode(), words=words,
+            )
+        )
+        if self._quiet_since is not None:
+            logger.info(
+                "%r, %.1fs after they stopped", text, time.monotonic() - self._quiet_since
+            )
+        return mp3_ms(audio)
+
     async def _look_out_loud(self) -> str:
         """Look, and if that takes a moment, say so like anyone would."""
         looking = asyncio.ensure_future(self._look_closely())
         try:
-            done, _ = await asyncio.wait([looking], timeout=1.3)
+            done, _ = await asyncio.wait([looking], timeout=0.3)
             if not done and self._tts is not None:
                 await self._until_quiet()
-                await self._say(self._rng.choice(_LOOKING), "thinking", remember=False)
+                await self._say(self._rng.choice(LOOKING), "thinking", remember=False)
                 found = await looking
                 for _ in range(120):  # let them finish that sentence first
                     if self.state != protocol.SPEAKING:
@@ -986,7 +1078,11 @@ class RealtimeSession:
         )
 
     async def _think_aloud(
-        self, messages: list, proactive: bool, gesture: Optional[str]
+        self,
+        messages: list,
+        proactive: bool,
+        gesture: Optional[str],
+        opening: Optional[Tuple[str, str]] = None,
     ) -> None:
         """Speak each sentence as soon as it exists."""
         writer = Sentences(self._character.name)
@@ -996,6 +1092,8 @@ class RealtimeSession:
 
         def voice(sentences: List[str]) -> None:
             for text in sentences:
+                if opening and not voices:
+                    text = without_repeat(opening[0], text)
                 words: list = []
                 task = asyncio.ensure_future(self._voice(text, words, writer.emotion))
                 voices.append(task)
@@ -1017,8 +1115,22 @@ class RealtimeSession:
 
         writing = asyncio.ensure_future(write())
         self._writing = True
+        part, whole, length = 0, "", 0.0
         try:
+            if opening:
+                await self._until_quiet()
+                length = await self._open_with(*opening)
+                part, whole = 1, opening[0]
             item = await lines.get()
+            if item is None and opening:
+                if broke:
+                    await self._send(protocol.event("error", message=broke[0]))
+                voice(
+                    ["Watch this." if writer.act else _FALLBACK_LINE if broke
+                     else "Sorry, say that again?"]
+                )
+                lines.put_nowait(None)
+                item = await lines.get()
             if item is None:
                 if writer.act:
                     # They got up and did it without a word; say something.
@@ -1037,7 +1149,6 @@ class RealtimeSession:
                 return
             if writer.act and ACTS[writer.act] != self._activity:
                 await self._do(writer.act)
-            part, whole, length = 0, "", 0.0
             while item is not None:
                 text, task = item
                 at = len(whole) + 1 if whole else 0
@@ -1056,7 +1167,19 @@ class RealtimeSession:
                             "assistant.more", id=self._say_id, text=whole, emotion=emotion
                         )
                     )
+                asked = time.monotonic()
                 audio, words = await task
+                if self._opening:
+                    self._opening = False  # from here on they hear the answer
+                    if self._playing_since is not None:
+                        self._owed_since = None
+                if self._quiet_since is not None and not proactive:
+                    now = time.monotonic()
+                    logger.info(
+                        "answering %.1fs after they stopped (waited %.1fs for the voice)",
+                        now - self._quiet_since, now - asked,
+                    )
+                    self._quiet_since = None
                 if not audio:
                     # The phone's own voice takes over for all that is left.
                     await writing
@@ -1115,6 +1238,7 @@ class RealtimeSession:
         if remember:
             self.history.add_assistant(text)
         self._say_id += 1
+        self._opening = False
         self._spoken = text
         self._line = (text, emotion, gesture)
         self._words = []
@@ -1184,7 +1308,7 @@ class RealtimeSession:
         writing = self._writing  # cancelling clears it
         self._cancel_think()
         self._began_at = None  # certainly them, even if they use our words
-        if self._playing_since is None:
+        if not self._being_heard():
             # Not a sound had come out yet, so it was never said. A reply that
             # was not even finished is thought through again instead.
             self._unsaid = None if writing else self._line

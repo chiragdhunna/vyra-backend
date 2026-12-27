@@ -10,13 +10,18 @@ Word timings travel with the audio so the app can move the lips to them.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
-from typing import List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from ..characters import Character, get_character
+from ..characters import CHARACTERS, Character, get_character
 from ..config import Settings
 from .aloud import delivery
+from .lines import Lines, get_lines
+from .openers import everything
 
 logger = logging.getLogger("vyra.tts")
 
@@ -45,6 +50,16 @@ class TtsEngine:
     ) -> Optional[bytes]:
         raise NotImplementedError
 
+    def prepare(self) -> None:
+        """Words will be needed in a moment."""
+
+    def has(self, text: str, emotion: Optional[str] = None) -> bool:
+        """Whether this can be said without any wait."""
+        return False
+
+    async def stock(self, lines: Sequence[Tuple[str, str]]) -> None:
+        """Record ``(text, emotion)`` lines so that later ``has`` them."""
+
 
 # These files are 48 kbit/s at 24 kHz: 144-byte frames of 24 ms each.
 _FRAME_BYTES, _FRAME_MS = 144, 24
@@ -63,14 +78,77 @@ def trim_tail(audio: bytes, spoken_until_ms: float) -> bytes:
     return audio[: frames * _FRAME_BYTES]
 
 
+CLIPS = Path(__file__).resolve().parent.parent.parent / "voice_cache"
+
+
+class Clips:
+    """Short lines worth keeping, on disk so each is only ever made once."""
+
+    def __init__(self, folder: Path) -> None:
+        self._folder = folder
+        self._loaded: Dict[str, Tuple[bytes, List[List[int]]]] = {}
+
+    @staticmethod
+    def key(*parts: str) -> str:
+        return hashlib.sha1("|".join(parts).encode()).hexdigest()[:20]
+
+    def get(self, key: str) -> Optional[Tuple[bytes, List[List[int]]]]:
+        if key not in self._loaded:
+            try:
+                words = json.loads((self._folder / f"{key}.json").read_text("utf8"))
+                self._loaded[key] = ((self._folder / f"{key}.mp3").read_bytes(), words)
+            except (OSError, ValueError):
+                return None
+        return self._loaded[key]
+
+    def put(self, key: str, audio: bytes, words: List[List[int]]) -> None:
+        self._loaded[key] = (audio, words)
+        try:
+            self._folder.mkdir(exist_ok=True)
+            (self._folder / f"{key}.mp3").write_bytes(audio)
+            (self._folder / f"{key}.json").write_text(json.dumps(words), "utf8")
+        except OSError as exc:
+            logger.warning("could not keep a voice clip: %s", exc)
+
+
 class EdgeTts(TtsEngine):
     name = "edge"
 
-    def __init__(self, voice: str, rate: str, pitch: str, timeout: float) -> None:
+    def __init__(
+        self,
+        voice: str,
+        rate: str,
+        pitch: str,
+        timeout: float,
+        lines: Optional[Lines] = None,
+        clips: Optional[Clips] = None,
+    ) -> None:
+        self._lines = lines
+        self._clips = clips
         self._voice = voice
         self._rate = rate
         self._pitch = pitch
         self._timeout = timeout
+
+    def prepare(self) -> None:
+        if self._lines is not None:
+            self._lines.prepare()
+
+    def _key(self, text: str, emotion: Optional[str]) -> str:
+        return Clips.key(self._voice, *delivery(self._rate, self._pitch, emotion), text)
+
+    def has(self, text: str, emotion: Optional[str] = None) -> bool:
+        return self._clips is not None and self._clips.get(self._key(text, emotion)) is not None
+
+    async def stock(self, lines: Sequence[Tuple[str, str]]) -> None:
+        for text, emotion in lines:
+            if self._clips is None or self.has(text, emotion):
+                continue
+            words: List[List[int]] = []
+            audio = await self.synthesize(text, words, emotion)
+            if audio and words:
+                self._clips.put(self._key(text, emotion), audio, words)
+            await asyncio.sleep(0.5)  # there is no hurry, and the service is free
 
     async def synthesize(
         self,
@@ -78,6 +156,11 @@ class EdgeTts(TtsEngine):
         words: Optional[List[List[int]]] = None,
         emotion: Optional[str] = None,
     ) -> Optional[bytes]:
+        if self.has(text, emotion):
+            audio, timing = self._clips.get(self._key(text, emotion))
+            if words is not None:
+                words.extend([list(w) for w in timing])
+            return audio
         try:
             return await asyncio.wait_for(
                 self._persist(text, words, emotion), timeout=self._timeout
@@ -98,8 +181,10 @@ class EdgeTts(TtsEngine):
 
         sound = asyncio.Event()  # any of them has begun to speak
 
-        async def attempt() -> Tuple[Optional[bytes], List[List[int]]]:
+        async def attempt(number: int) -> Tuple[Optional[bytes], List[List[int]]]:
             own: List[List[int]] = []
+            if self._lines is not None and number < _LINES - 1:
+                return await self._run(text, own, emotion, sound, self._lines), own
             return await self._run(text, own, emotion, sound), own
 
         async def wait_for_sound() -> None:
@@ -109,7 +194,7 @@ class EdgeTts(TtsEngine):
         listening = asyncio.ensure_future(wait_for_sound())
         try:
             while len(tasks) < _LINES and not sound.is_set():
-                newest = asyncio.ensure_future(attempt())
+                newest = asyncio.ensure_future(attempt(len(tasks)))
                 tasks.append(newest)
                 await asyncio.wait(
                     [newest, listening],
@@ -156,19 +241,23 @@ class EdgeTts(TtsEngine):
         words: Optional[List[List[int]]],
         emotion: Optional[str],
         sound: Optional[asyncio.Event] = None,
+        lines: Optional[Lines] = None,
     ) -> Optional[bytes]:
         rate, pitch = delivery(self._rate, self._pitch, emotion)
-        communicate = edge_tts.Communicate(
-            text,
-            voice=self._voice,
-            rate=rate,
-            pitch=pitch,
-            boundary="WordBoundary",
-        )
+        if lines is not None:
+            stream = lines.speak(text, self._voice, rate, pitch)
+        else:
+            stream = edge_tts.Communicate(
+                text,
+                voice=self._voice,
+                rate=rate,
+                pitch=pitch,
+                boundary="WordBoundary",
+            ).stream()
         chunks = []
         cursor = 0
         spoken_until = 0.0
-        async for chunk in communicate.stream():
+        async for chunk in stream:
             if chunk.get("type") == "audio":
                 chunks.append(chunk["data"])
                 if sound is not None:
@@ -233,7 +322,19 @@ def build_tts(
             rate=(tuned and settings.edge_tts_rate) or character.neural_rate,
             pitch=(tuned and settings.edge_tts_pitch) or character.neural_pitch,
             timeout=settings.tts_timeout_seconds,
+            lines=get_lines() if settings.tts_open_lines else None,
+            clips=Clips(CLIPS) if settings.quick_openers else None,
         )
     if kind == "fake":
         return FakeTts()
     return None
+
+
+async def record_openers(settings: Settings) -> None:
+    """Once, a few minutes of quiet work: everyone's opening words."""
+    for character in CHARACTERS.values():
+        engine = build_tts(settings, character)
+        if engine is None:
+            return
+        await engine.stock(everything())
+    logger.info("everyone has their opening words ready")

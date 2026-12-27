@@ -9,6 +9,8 @@ ones. ``fake`` is for tests.
 
 import asyncio
 import logging
+import re
+import threading
 from typing import Optional
 
 from ..characters import CHARACTERS
@@ -37,6 +39,35 @@ def is_speech(segment) -> bool:
     return segment.no_speech_prob < 0.6 and segment.avg_logprob > -1.4
 
 
+# Whisper always listens to 30 seconds, mostly silence. Given just what was
+# said and some silence it is three times quicker. With too little of that it
+# loses its place and repeats itself, so this much is kept, and anything that
+# still sounds stuck is done again the slow way.
+_SPARE_FRAMES = 1000  # 10 ms each
+_STUCK = re.compile(r"\b(\w[\w' ]*?)\b(?:\W+\1\b){2,}", re.IGNORECASE)
+
+
+_hurry = threading.local()  # two recordings may be worked on side by side
+
+
+def shorten_ears(model) -> None:
+    """Let ``model.encode`` skip the silence that pads every recording, in
+    threads that asked for that."""
+    import numpy as np
+
+    whole = model.encode
+
+    def encode(features):
+        if not getattr(_hurry, "on", False):
+            return whole(features)
+        filled = np.flatnonzero(np.any(features != 0, axis=tuple(range(features.ndim - 1))))
+        used = int(filled[-1]) + 1 if len(filled) else 0
+        keep = min(features.shape[-1], (used + _SPARE_FRAMES) // 2 * 2)
+        return whole(features[..., :keep])
+
+    model.encode = encode
+
+
 class SttEngine:
     """Interface: transcribe one PCM16 mono utterance to text."""
 
@@ -55,8 +86,9 @@ class SttEngine:
 class WhisperStt(SttEngine):
     name = "whisper"
 
-    def __init__(self, model: str, device: str = "auto", compute_type: str = "int8", threads: int = 2) -> None:
+    def __init__(self, model: str, device: str = "auto", compute_type: str = "int8", threads: int = 2, quick: bool = False) -> None:
         self._threads = threads
+        self._quick = quick
         self._model_name = model
         self._device = device
         self._compute_type = compute_type
@@ -81,6 +113,8 @@ class WhisperStt(SttEngine):
                             cpu_threads=self._threads,
                         ),
                     )
+                    if self._quick:
+                        shorten_ears(self._model)
                     logger.info("Whisper model ready.")
         return self._model
 
@@ -107,14 +141,31 @@ class WhisperStt(SttEngine):
                 audio = np.interp(points, np.arange(len(audio)), audio).astype(
                     np.float32
                 )
-            segments, _info = m.transcribe(
-                audio,
+            options = dict(
                 language="en",
                 beam_size=1,
                 vad_filter=False,
                 condition_on_previous_text=False,  # stops runaway repeats
                 hotwords=_NAMES,
             )
+            if self._quick and len(audio) < 16000 * 15:
+                _hurry.on = True
+                try:
+                    segments = list(
+                        m.transcribe(
+                            audio,
+                            temperature=0.0,
+                            max_new_tokens=24 + len(audio) // 16000 * 8,
+                            **options,
+                        )[0]
+                    )
+                finally:
+                    _hurry.on = False
+                text = " ".join(s.text.strip() for s in segments if is_speech(s)).strip()
+                sure = all(s.avg_logprob > -1.0 for s in segments)
+                if sure and not _STUCK.search(text):
+                    return text
+            segments, _info = m.transcribe(audio, **options)
             return " ".join(
                 seg.text.strip() for seg in segments if is_speech(seg)
             ).strip()
@@ -193,6 +244,7 @@ def build_stt(settings: Settings) -> Optional[SttEngine]:
                 device=settings.whisper_device,
                 compute_type=settings.whisper_compute_type,
                 threads=settings.whisper_threads,
+                quick=settings.whisper_quick,
             )
         return _shared_whisper
     if kind == "fake":

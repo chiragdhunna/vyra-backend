@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     stt_timeout_seconds: float = 20.0  # a wedged native call must never block the session
     whisper_model: str = "base.en"
     whisper_threads: int = 2
+    whisper_quick: bool = True  # hand it seconds, not the usual 30, of audio
     whisper_device: str = "cpu"  # cpu | cuda | auto (auto can HANG on broken CUDA installs)
     whisper_compute_type: str = "int8"
 
@@ -84,7 +85,8 @@ class Settings(BaseSettings):
     vad_start_ms: int = 100  # sustained voice before we call it speech
     vad_end_silence_ms: int = 700  # pause length that ends the user's turn
     vad_min_utterance_ms: int = 300  # discard blips shorter than this
-    vad_early_ms: int = 320  # start working out their words this soon; 0 = off
+    vad_early_ms: int = 220  # start working out their words this soon; 0 = off
+    vad_quick_end_ms: int = 450  # enough of a pause after a whole sentence; 0 = off
     vad_pre_roll_ms: int = 480  # audio kept from just before speech started
     vad_min_rms: float = 0.010  # absolute floor (0..1 of full scale)
     vad_noise_multiplier: float = 3.0  # speech must exceed noise floor by this
@@ -108,6 +110,8 @@ class Settings(BaseSettings):
     edge_tts_rate: str = ""
     edge_tts_pitch: str = ""
     tts_timeout_seconds: float = 12.0
+    quick_openers: bool = True  # "Hmm, let me think." at once, then the answer
+    tts_open_lines: bool = True  # keep connections open during a call; far quicker
 
     # --- Camera sight ---
     # The newest camera picture travels with what you say, to the same free

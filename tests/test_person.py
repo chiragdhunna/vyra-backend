@@ -489,6 +489,169 @@ async def test_words_understood_late_are_not_an_interruption():
     await session.close()
 
 
+class Recorded(SlowVoice):
+    """Openers are at hand; anything else takes a while."""
+
+    def has(self, text, emotion=None):
+        from app.realtime.openers import everything
+
+        return (text, emotion) in everything()
+
+    async def synthesize(self, text, words=None, emotion=None):
+        if self.has(text, emotion):
+            return await Timed.synthesize(self, text, words, emotion)
+        return await super().synthesize(text, words, emotion)
+
+
+@pytest.mark.anyio
+async def test_they_start_at_once_and_carry_on_from_there():
+    brain = Talker("[emotion: caring] Oh no, come and sit down.", gap=0.03)
+    session, sent = await call(brain, tts=Recorded())
+    began = time.monotonic()
+    await session._handle_user_final("I am very tired.")
+    await _until(lambda: of(sent, "assistant.audio"))
+    assert time.monotonic() - began < 0.15
+    opener = of(sent, "assistant.audio")[0]["text"]
+    await _until(lambda: of(sent, "assistant.end"))
+    audio = of(sent, "assistant.audio")
+    whole = of(sent, "assistant.more")[-1]["text"]
+    assert [a["part"] for a in audio] == [0, 1] and len(of(sent, "assistant.say")) == 1
+    assert whole == f"{opener} {audio[1]['text']}" == session.history.turns[-1].content
+    assert whole.lower().count("oh no") <= 1
+    assert f'out loud with "{opener}"' in brain.asked[0][0]["content"]
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_talking_on_after_the_opener_is_one_thought():
+    brain = Talker(gap=0.1)
+    session, sent = await call(brain, tts=Recorded())
+    await session._handle_user_final("I went to the market.")
+    await _until(lambda: of(sent, "assistant.audio"))
+    await session.on_tts_state(True, session._say_id)
+    await session._handle_user_final("And then it rained.")
+    await _until(lambda: of(sent, "assistant.end"))
+    assert brain.asked[-1][-1]["content"] == "I went to the market. And then it rained."
+    assert [t.role for t in session.history.turns] == ["user", "assistant"]
+    # One "Mm, okay." is enough.
+    assert sum(a["part"] == 0 for a in of(sent, "assistant.audio")) == 2
+    assert of(sent, "assistant.say")[1]["text"] == "Sure thing, my friend."
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_noise_after_the_opener_does_not_cost_the_answer(impatient):
+    session, sent = await call(Talker(gap=0.05), tts=Recorded())
+    await session._handle_user_final("Tell me about the desert.")
+    await _until(lambda: of(sent, "assistant.audio"))
+    await session.on_tts_state(True, session._say_id)
+    session._owed_since -= 1
+    await session._handle_user_final("something on the television")
+    await _until(lambda: of(sent, "assistant.end"))
+    assert not of(sent, "tts.interrupt")
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_a_failure_after_the_opener_is_owned_up_to():
+    session, sent = await call(Talker(ProviderError("down")), tts=Recorded())
+    await session._handle_user_final("Tell me about the desert.")
+    await _until(lambda: of(sent, "assistant.end"))
+    assert "brain" in of(sent, "assistant.more")[-1]["text"]
+    await session.close()
+
+
+@pytest.mark.anyio
+async def test_a_whole_sentence_needs_no_long_pause():
+    async def ended(words):
+        session, sent = await call(
+            Talker(), Ears(words, words), vad_quick_end_ms=300
+        )
+        session._vad = VadStream(frame_ms=20, start_ms=40, end_silence_ms=900, early_ms=100,
+                                 detector=lambda f: float(any(f)))
+        await session.on_audio(tone(300))
+        for _ in range(10):  # half a second of quiet
+            await session.on_audio(silence(50))
+            await asyncio.sleep(0.01)
+        done = bool(of(sent, "user.final"))
+        await session.close()
+        return done
+
+    assert await ended("I had lunch.")
+    assert not await ended("I had lunch and")
+
+
+@pytest.mark.anyio
+async def test_both_starting_at_once_lets_them_go_first():
+    session, sent = await call(Talker())
+    await session.on_user_text("hello")
+    await _until(lambda: of(sent, "assistant.end"))
+    session._can_hold = False
+    await session.on_audio(tone(200))  # already talking...
+    session._can_hold = True
+    session.state = protocol.SPEAKING
+    session._speech_began -= 1
+    await session.on_tts_state(True, session._say_id)
+    assert of(sent, "tts.hold") and session._vad.in_speech
+    await session.close()
+
+
+def test_clips_are_kept(tmp_path):
+    from app.realtime.tts import Clips
+
+    clips = Clips(tmp_path / "voices")
+    assert clips.get("k") is None
+    clips.put("k", b"mp3", [[0, 0]])
+    assert Clips(tmp_path / "voices").get("k") == (b"mp3", [[0, 0]])
+
+
+@pytest.mark.anyio
+async def test_asked_to_look_with_no_camera_they_say_so():
+    from app.realtime.openers import BLIND
+
+    brain, eyes = Talker("Your shirt is great!"), Eyes()
+    session, sent = await call(brain, sight=eyes)
+    await session.on_user_text("What do you think about my shirt?")
+    await _until(lambda: of(sent, "assistant.end"), 8)
+    assert of(sent, "assistant.say")[-1]["text"] in BLIND
+    assert not brain.asked and not eyes.asked
+    await session.close()
+
+
+@pytest.mark.parametrize("text,kind", [
+    ("Can you hear me properly?", "here"), ("Hello, are you there?", "here"),
+    ("Hi, hello.", "hello"), ("Wait, stop.", "stop"), ("I am very tired.", "heavy"),
+    ("I passed my exam!", "good"), ("Tell me about the desert.", "question"),
+    ("I had lunch.", "other"),
+])
+def test_opening_words_fit(text, kind):
+    from app.realtime.openers import kind_of
+
+    assert kind_of(text) == kind
+
+
+@pytest.mark.parametrize("opener,sentence,left", [
+    ("Oh no.", "Oh no, how are you feeling?", "How are you feeling?"),
+    ("Hmm, let me think.", "Hmm, the desert is hot.", "The desert is hot."),
+    ("Mm, okay.", "Lunch sounds good.", "Lunch sounds good."),
+    ("Oh no.", "Oh no!", "Oh no!"),
+])
+def test_the_opening_is_not_said_twice(opener, sentence, left):
+    from app.realtime.openers import without_repeat
+
+    assert without_repeat(opener, sentence) == left
+
+
+@pytest.mark.parametrize("text,stuck", [
+    ("Wait Stop Wait Stop Wait Stop", True), ("What What What What", True),
+    ("Tell me about the desert.", False), ("I went there and then I went home", False),
+])
+def test_repeating_ears_are_noticed(text, stuck):
+    from app.realtime.stt import _STUCK
+
+    assert bool(_STUCK.search(text)) == stuck
+
+
 @pytest.mark.anyio
 async def test_a_line_is_never_left_paused():
     """The sound began just as they were asked to hold it."""
@@ -682,9 +845,10 @@ async def test_silence_is_better_than_saying_it_again():
 
 
 @pytest.mark.anyio
-async def test_blind_when_asked_they_say_so():
+async def test_a_picture_nobody_could_read_is_admitted():
     brain = Talker()
-    session, sent = await call(brain, sight=Eyes())
+    session, sent = await call(brain, sight=Eyes(answer=None))
+    await session.on_vision_frame(JPEG)
     await session.on_user_text("What am I doing?")
     await _until(lambda: brain.asked)
     assert "can't make them out" in brain.asked[0][0]["content"]

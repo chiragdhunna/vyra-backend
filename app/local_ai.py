@@ -11,12 +11,13 @@ Files live in ``local_ai/``: ``bin/llama-server`` and, in ``models/``, a
 
 import asyncio
 import atexit
+import json
 import logging
 import os
 import re
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
 
 import httpx
 
@@ -188,6 +189,40 @@ class LocalAi:
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise LocalAiError(f"no answer from the local model: {exc!r}") from exc
         return (text or "").strip()
+
+    async def stream(
+        self,
+        messages: List[dict],
+        max_tokens: int = 160,
+        temperature: float = 0.2,
+        slot: int = 0,
+        timeout: float = 30.0,
+    ) -> AsyncIterator[str]:
+        """The answer, in pieces as it is written."""
+        await self.ready()
+        payload = {
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "id_slot": slot,
+            "cache_prompt": True,
+            "stream": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            async with self._client.stream(
+                "POST", "/v1/chat/completions", json=payload, timeout=timeout
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:") or line[5:].strip() == "[DONE]":
+                        continue
+                    choices = json.loads(line[5:]).get("choices") or [{}]
+                    piece = (choices[0].get("delta") or {}).get("content")
+                    if piece:
+                        yield piece
+        except (httpx.HTTPError, AttributeError, TypeError, ValueError) as exc:
+            raise LocalAiError(f"no answer from the local model: {exc!r}") from exc
 
     def stop(self) -> None:
         process, self._process = self._process, None

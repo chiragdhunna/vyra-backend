@@ -22,6 +22,7 @@ def context_note(
     seen: Optional[str] = None,
     cut_in: Optional[str] = None,
     blind: bool = False,
+    opened: Optional[str] = None,
 ) -> str:
     """A short situational note appended to the system prompt."""
     lines = []
@@ -52,6 +53,11 @@ def context_note(
         lines.append(f"In your room right now you are {activity}.")
     if cut_in:
         lines.append(cut_in)
+    if opened:
+        lines.append(
+            f'You already began this reply out loud with "{opened}" Carry straight '
+            "on from there. Do not say those words again and do not greet them."
+        )
     return "\n".join(lines)
 
 
@@ -69,11 +75,12 @@ def build_messages(
     seen: Optional[str] = None,
     cut_in: Optional[str] = None,
     blind: bool = False,
+    opened: Optional[str] = None,
 ) -> List[Message]:
     """Assemble the provider payload from history + context."""
     character = get_character(character_id)
     system, compact = system_prompt(character), compact_prompt(character)
-    note = context_note(user_name, vision, activity, glimpse, seen, cut_in, blind)
+    note = context_note(user_name, vision, activity, glimpse, seen, cut_in, blind, opened)
     if note:
         system = f"{system}\nContext:\n{note}"
         compact = f"{compact}\n{note}"

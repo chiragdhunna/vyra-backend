@@ -146,6 +146,8 @@ EDGE_TTS_VOICE=en-US-AvaMultilingualNeural   # Vyra only; the rest are in charac
 
 *Full catalog:* `edge-tts --list-voices`
 
+**Answering at once.** Making a new sentence and its voice takes a second or two, so they do what people do: start with "Oh no." or "Hmm, let me think." and carry on from there. These openers are recorded once per character, in the background the first time the server runs, and kept in `voice_cache/` (safe to delete). The first sound comes about 0.6 s after you stop. The log shows both times for every answer. `QUICK_OPENERS=false` turns this off.
+
 Speed and pitch shift slightly with the mood of each reply. With an app that sends `can_stream`, a reply is spoken **sentence by sentence while it is still being written**, so they start answering sooner.
 
 ### 🤝 Talking over each other
@@ -293,6 +295,7 @@ sequenceDiagram
 | `WHISPER_MODEL` / `WHISPER_DEVICE` | `base.en` / `cpu` | ⚠️ `cpu` is the safe default — broken CUDA can hang |
 | `STT_TIMEOUT_SECONDS` | `20` | a wedged native call can't freeze a session |
 | `VAD_END_SILENCE_MS` | `700` | pause length that ends your turn |
+| `VAD_QUICK_END_MS` | `450` | shorter pause that is enough after a whole sentence; `0` = off |
 | `VAD_START_MS` / `VAD_MIN_RMS` | `100` / `0.010` | speech detection |
 | `VAD_ENGINE` | `neural` | `neural` hears quiet voices · `energy` = loudness only |
 | `BARGE_MIN_MS` | `160` | how long you must talk over her to interrupt |

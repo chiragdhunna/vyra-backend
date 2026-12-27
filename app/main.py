@@ -19,7 +19,9 @@ from .api.setup import setup_router
 from .api.ws import ws_router
 from .config import get_settings
 from .local_ai import stop_local_ai
+from .realtime.lines import close_lines
 from .realtime.stt import build_stt
+from .realtime.tts import record_openers
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,9 +34,12 @@ async def lifespan(_: FastAPI):
     # Load speech recognition now, so the first words are not kept waiting.
     stt = build_stt(get_settings())
     warm = asyncio.ensure_future(stt.warm_up()) if stt else None
+    recording = asyncio.ensure_future(record_openers(get_settings()))
     yield
+    recording.cancel()
     if warm:
         warm.cancel()
+    await close_lines()
     stop_local_ai()
 
 

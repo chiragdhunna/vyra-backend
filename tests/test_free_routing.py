@@ -199,7 +199,10 @@ async def test_neural_voice_differs_per_character_and_times_words(monkeypatch):
 
     monkeypatch.setattr(tts, "edge_tts", type("E", (), {"Communicate": Communicate}))
     monkeypatch.setattr(tts, "_EDGE_AVAILABLE", True)
-    settings = Settings(tts_provider="edge", edge_tts_voice="", _env_file=None)
+    settings = Settings(
+        tts_provider="edge", edge_tts_voice="", tts_open_lines=False, quick_openers=False,
+        _env_file=None,
+    )
     for character in CHARACTERS.values():
         words = []
         engine = tts.build_tts(settings, character)

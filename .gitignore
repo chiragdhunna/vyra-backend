@@ -21,6 +21,7 @@ htmlcov/
 # Whisper / model caches (downloaded at runtime)
 models/
 local_ai/
+voice_cache/
 *.bin
 
 # IDE / OS
