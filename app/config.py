@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # A small model on this PC's graphics card (see local_ai.py): the eyes, and
     # the brain when the free online allowance runs out. Used only when its
     # files are in local_ai_dir.
+    local_voice_dir: str = "local_ai/voices/supertonic"  # voices made on this PC
+    local_voice_threads: int = 2
     local_ai: bool = True
     local_ai_dir: str = "local_ai"
     local_ai_model: str = ""  # file name without .gguf; blank = the biggest
@@ -103,7 +105,8 @@ class Settings(BaseSettings):
     # edge = Microsoft Edge neural voices (free, no key, natural female
     # voices — night-and-day vs device TTS). Needs internet on THIS machine.
     # device = the phone's TTS engine (fully offline).
-    tts_provider: str = "edge"  # edge | device | fake (tests)
+    # auto = the voices made on this PC when installed, else edge.
+    tts_provider: str = "auto"  # auto | edge | device | fake (tests)
     # Each character has their own voice in characters.py. These three
     # override Vyra's, for anyone who tuned her in .env.
     edge_tts_voice: str = ""

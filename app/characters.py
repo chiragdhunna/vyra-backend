@@ -24,6 +24,8 @@ class Character:
     neural_voice: str  # Microsoft Edge voice name
     neural_rate: str = "+0%"
     neural_pitch: str = "+0Hz"
+    local_voice: str = "F1"  # Supertonic voice, made on this PC
+    local_speed: float = 1.05  # set so the pace matches the online voice
 
 
 CHARACTERS: Dict[str, Character] = {
@@ -45,6 +47,8 @@ CHARACTERS: Dict[str, Character] = {
             with_friend=("Notices the feeling under the sentence and names it lightly.", "Celebrates tiny wins loudly.", "Teases only about things the friend is clearly fine with."),
             sparks=("a doodle that went wrong in a funny way", "what the sky looks like right now", "a harmless either-or question", "a song mood that fits today", "something small worth being proud of"),
             neural_voice="en-US-AvaMultilingualNeural",
+            local_voice="F4",
+            local_speed=1.06,
         ),
         Character(
             id="kaito",
@@ -63,6 +67,8 @@ CHARACTERS: Dict[str, Character] = {
             sparks=("what they last ate", "a three-ingredient idea", "a market story", "a food opinion worth fighting about", "a tiny plan for the weekend"),
             neural_voice="en-US-BrianMultilingualNeural",
             neural_rate="+6%",
+            local_voice="M1",
+            local_speed=1.2,
         ),
         Character(
             id="mirei",
@@ -81,6 +87,8 @@ CHARACTERS: Dict[str, Character] = {
             sparks=("a strange true fact about space", "a small logic puzzle", "what they are reading or watching", "an odd question from her list", "a study sprint together"),
             neural_voice="en-GB-SoniaNeural",
             neural_rate="-2%",
+            local_voice="F2",
+            local_speed=0.98,
         ),
         Character(
             id="sora",
@@ -100,6 +108,8 @@ CHARACTERS: Dict[str, Character] = {
             neural_voice="en-US-EmmaMultilingualNeural",
             neural_rate="+8%",
             neural_pitch="+4Hz",
+            local_voice="F1",
+            local_speed=1.3,
         ),
         Character(
             id="taren",
@@ -119,6 +129,8 @@ CHARACTERS: Dict[str, Character] = {
             neural_voice="en-GB-RyanNeural",
             neural_rate="-8%",
             neural_pitch="-6Hz",
+            local_voice="M4",
+            local_speed=1.05,
         ),
     )
 }

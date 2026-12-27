@@ -128,10 +128,21 @@ Vyra, Kaito, Mirei, Sora and Taren live in [`app/characters.py`](app/characters.
 
 ## 🎙️ Her voice — neural, not robotic
 
+### Voices on your own PC
+
+A sentence takes the online voices 1 to 3.5 s. [Supertonic 2](https://huggingface.co/Supertone/supertonic-2) makes one here in about 0.4 s on two processor threads, so when it is installed it speaks for all five and the online voices are only the backup.
+
+1. `pip install -r requirements-voice.txt`
+2. From that page, save the `onnx` and `voice_styles` folders (260 MB) into `local_ai/voices/supertonic/`.
+
+Each character's voice and pace are `local_voice` and `local_speed` in `app/characters.py`; F1 to F5 and M1 to M5 are available. The model is under the OpenRAIL-M licence, which is free but rules out some harmful uses. To go back to the online voices, set `TTS_PROVIDER=edge`.
+
+### Online voices
+
 Lines are synthesized **server-side** with free Microsoft Edge neural voices and streamed to the phone as MP3. If synthesis ever fails (offline machine, throttling), the phone silently falls back to device TTS *for that one line* — she never goes mute.
 
 ```env
-TTS_PROVIDER=edge                  # edge | device
+TTS_PROVIDER=auto                  # auto | edge | device
 EDGE_TTS_VOICE=en-US-AvaMultilingualNeural   # Vyra only; the rest are in characters.py
 ```
 
@@ -288,7 +299,8 @@ sequenceDiagram
 | `HOST` / `PORT` | `0.0.0.0` / `8000` | listen on the LAN |
 | `VYRA_API_KEY` | *(empty)* | optional shared secret (`X-Vyra-Key` / `?key=`) |
 | **Voice** | | |
-| `TTS_PROVIDER` | `edge` | `edge` (neural) · `device` |
+| `TTS_PROVIDER` | `auto` | `auto` (this PC if installed, else online) · `edge` (online) · `device` |
+| `LOCAL_VOICE_THREADS` | `2` | processor threads for voices made on this PC |
 | `EDGE_TTS_VOICE` / `RATE` / `PITCH` | `en-US-JennyNeural` / `+4%` / `+18Hz` | voice character |
 | **Ears** | | |
 | `STT_PROVIDER` | `whisper` | `whisper` · `client` |

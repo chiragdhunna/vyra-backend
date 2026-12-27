@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import threading
 import time
 
 import pytest
@@ -642,6 +643,115 @@ def test_the_opening_is_not_said_twice(opener, sentence, left):
     from app.realtime.openers import without_repeat
 
     assert without_repeat(opener, sentence) == left
+
+
+# ------------------------------------------------- voices made on this PC
+class FakeSpeaker:
+    def __init__(self, fail=False):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.worker, self.fail, self.said = ThreadPoolExecutor(1), fail, []
+
+    def say(self, text, voice, speed, higher):
+        time.sleep(0.02)
+        self.said.append((text, voice, round(speed, 3), higher))
+        if self.fail:
+            raise RuntimeError("broken")
+        return b"here", [[0, 0]]
+
+
+@pytest.mark.anyio
+async def test_the_voice_on_this_pc_speaks_with_mood(tmp_path):
+    from app.characters import get_character
+    from app.realtime.tts import Clips, LocalTts
+
+    speaker, backup, words = FakeSpeaker(), FakeTts(), []
+    voice = LocalTts(speaker, get_character("vyra"), backup, Clips(tmp_path))
+    assert await voice.synthesize("Oh no.", words, "sad") == b"here"
+    assert speaker.said == [("Oh no.", "F4", round(1.06 * 0.89, 3), -5)]
+    assert words == [[0, 0]] and not backup.spoken
+    await voice.stock([("Hey!", "happy")])
+    assert voice.has("Hey!", "happy") and not voice.has("Hey!", "sad")
+    count = len(speaker.said)
+    assert await voice.synthesize("Hey!", [], "happy") == b"here" and len(speaker.said) == count
+
+
+@pytest.mark.anyio
+async def test_the_online_voice_stands_in_but_is_never_recorded(tmp_path):
+    from app.characters import get_character
+    from app.realtime.tts import Clips, LocalTts
+
+    backup = FakeTts()
+    voice = LocalTts(FakeSpeaker(fail=True), get_character("kaito"), backup, Clips(tmp_path))
+    assert (await voice.synthesize("Hello.", [])).startswith(b"ID3FAKE")
+    await voice.stock([("Hey!", "happy")])
+    assert not voice.has("Hey!", "happy") and backup.spoken == ["Hello."]
+
+
+@pytest.mark.anyio
+async def test_a_dropped_reply_leaves_nothing_in_the_queue():
+    from app.characters import get_character
+    from app.realtime.tts import LocalTts
+
+    speaker, busy, go_on = FakeSpeaker(), threading.Event(), threading.Event()
+    say = speaker.say
+
+    def slowly(*args):
+        busy.set()
+        go_on.wait(5)
+        return say(*args)
+
+    speaker.say = slowly
+    voice = LocalTts(speaker, get_character("sora"))
+    jobs = [asyncio.ensure_future(voice.synthesize(f"Line {i}.")) for i in range(5)]
+    await _until(busy.is_set)  # the first is being made, four are waiting
+    for job in jobs:
+        job.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    go_on.set()
+    await asyncio.get_running_loop().run_in_executor(speaker.worker, lambda: None)
+    assert [said[0] for said in speaker.said] == ["Line 0."]
+
+
+def test_everyone_has_a_voice_of_their_own_here():
+    from app.characters import CHARACTERS
+
+    assert len({c.local_voice for c in CHARACTERS.values()}) == 5
+
+
+def test_words_are_placed_by_ear():
+    np = pytest.importorskip("numpy")
+    from app.realtime.speaker import word_times
+
+    def hum(seconds):
+        return np.sin(np.arange(int(seconds * 44100)) * 0.03) * 0.3
+
+    quiet = np.zeros(int(0.4 * 44100))
+    text = "Wait, tell me what happened."
+    times = word_times(text, np.concatenate([hum(0.4), quiet, hum(1.2)]))
+    assert [text[at:].split()[0] for _, at in times] == text.split()
+    starts = [ms for ms, _ in times]
+    assert starts[0] < 30 and abs(starts[1] - 800) < 40  # right after the pause
+    assert starts == sorted(starts) and starts[-1] < 2000
+    assert word_times("...", hum(1)) == [] and word_times("Hi", np.zeros(0)) == []
+
+
+def test_length_is_read_from_the_sound_file():
+    from app.realtime.aloud import mp3_ms
+
+    assert mp3_ms(b"x" * 600) == 100  # unknown: as the online voices
+    assert mp3_ms(bytes([0xFF, 0xF3, 0x64, 0xC0]) + bytes(596)) == 100  # 48 kbit/s
+    assert mp3_ms(bytes([0xFF, 0xFB, 0x70, 0xC0]) + bytes(1196)) == 100  # 96 kbit/s
+
+
+def test_sound_made_here_has_the_right_length():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("av")
+    from app.realtime.aloud import mp3_ms
+    from app.realtime.speaker import to_mp3
+
+    sound = np.sin(np.arange(2 * 44100) * 0.03).astype("float32") * 0.3
+    assert abs(mp3_ms(to_mp3(sound)) - 2000) < 80
 
 
 @pytest.mark.parametrize("text,stuck", [

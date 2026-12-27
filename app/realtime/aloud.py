@@ -119,6 +119,21 @@ def delivery(rate: str, pitch: str, emotion: Optional[str]) -> "tuple[str, str]"
     return f"{base_rate + faster:+d}%", f"{base_pitch + higher:+d}Hz"
 
 
+def shift(emotion: Optional[str]) -> "tuple[int, int]":
+    """The same colouring as numbers: per cent faster, Hz higher."""
+    return _DELIVERY.get(emotion or "", (0, 0))
+
+
+_KBITS = {
+    True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),  # MPEG-1
+    False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+}
+
+
 def mp3_ms(audio: bytes) -> float:
-    """How long a constant-rate MP3 plays; the voices are all 48 kbit/s."""
-    return len(audio) * 8 / 48
+    """How long a constant-rate MP3 plays. The online voices are 48 kbit/s,
+    those made here 96; the first frame says which."""
+    rate = 48
+    if len(audio) > 3 and audio[0] == 0xFF and audio[1] & 0xE0 == 0xE0 and audio[2] >> 4 < 15:
+        rate = _KBITS[audio[1] >> 3 & 3 == 3][audio[2] >> 4] or 48
+    return len(audio) * 8 / rate

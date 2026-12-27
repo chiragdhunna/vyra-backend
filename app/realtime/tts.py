@@ -19,9 +19,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..characters import CHARACTERS, Character, get_character
 from ..config import Settings
-from .aloud import delivery
+from .aloud import delivery, shift
 from .lines import Lines, get_lines
 from .openers import everything
+from .speaker import Speaker, get_speaker
 
 logger = logging.getLogger("vyra.tts")
 
@@ -111,7 +112,49 @@ class Clips:
             logger.warning("could not keep a voice clip: %s", exc)
 
 
-class EdgeTts(TtsEngine):
+class RecordingTts(TtsEngine):
+    """A voice that keeps recordings of the lines it needs in a hurry."""
+
+    _clips: Optional[Clips] = None
+
+    def _key(self, text: str, emotion: Optional[str]) -> str:
+        raise NotImplementedError
+
+    async def _make(
+        self, text: str, words: List[List[int]], emotion: Optional[str]
+    ) -> Optional[bytes]:
+        """In this very voice, never a stand-in: it is going to be kept."""
+        return await self.synthesize(text, words, emotion)
+
+    def _recorded(
+        self, text: str, words: Optional[List[List[int]]], emotion: Optional[str]
+    ) -> Optional[bytes]:
+        clip = self._clips.get(self._key(text, emotion)) if self._clips else None
+        if clip is None:
+            return None
+        if words is not None:
+            words.extend([list(w) for w in clip[1]])
+        return clip[0]
+
+    def has(self, text: str, emotion: Optional[str] = None) -> bool:
+        return self._clips is not None and self._clips.get(self._key(text, emotion)) is not None
+
+    async def stock(self, lines: Sequence[Tuple[str, str]]) -> None:
+        for text, emotion in lines:
+            if self._clips is None or self.has(text, emotion):
+                continue
+            words: List[List[int]] = []
+            try:
+                audio = await self._make(text, words, emotion)
+            except Exception as exc:  # noqa: BLE001 - tried again next time
+                logger.warning("could not record %r: %s", text, exc)
+                continue
+            if audio and words:
+                self._clips.put(self._key(text, emotion), audio, words)
+            await asyncio.sleep(0.5)  # there is no hurry, and the service is free
+
+
+class EdgeTts(RecordingTts):
     name = "edge"
 
     def __init__(
@@ -137,30 +180,15 @@ class EdgeTts(TtsEngine):
     def _key(self, text: str, emotion: Optional[str]) -> str:
         return Clips.key(self._voice, *delivery(self._rate, self._pitch, emotion), text)
 
-    def has(self, text: str, emotion: Optional[str] = None) -> bool:
-        return self._clips is not None and self._clips.get(self._key(text, emotion)) is not None
-
-    async def stock(self, lines: Sequence[Tuple[str, str]]) -> None:
-        for text, emotion in lines:
-            if self._clips is None or self.has(text, emotion):
-                continue
-            words: List[List[int]] = []
-            audio = await self.synthesize(text, words, emotion)
-            if audio and words:
-                self._clips.put(self._key(text, emotion), audio, words)
-            await asyncio.sleep(0.5)  # there is no hurry, and the service is free
-
     async def synthesize(
         self,
         text: str,
         words: Optional[List[List[int]]] = None,
         emotion: Optional[str] = None,
     ) -> Optional[bytes]:
-        if self.has(text, emotion):
-            audio, timing = self._clips.get(self._key(text, emotion))
-            if words is not None:
-                words.extend([list(w) for w in timing])
-            return audio
+        recorded = self._recorded(text, words, emotion)
+        if recorded is not None:
+            return recorded
         try:
             return await asyncio.wait_for(
                 self._persist(text, words, emotion), timeout=self._timeout
@@ -274,6 +302,67 @@ class EdgeTts(TtsEngine):
         return trim_tail(audio, spoken_until) or None
 
 
+class LocalTts(RecordingTts):
+    """The voices made on this PC, with an online one standing by."""
+
+    name = "local"
+
+    def __init__(
+        self,
+        speaker: Speaker,
+        character: Character,
+        backup: Optional[TtsEngine] = None,
+        clips: Optional[Clips] = None,
+        timeout: float = 5.0,
+    ) -> None:
+        self._speaker = speaker
+        self._voice, self._speed = character.local_voice, character.local_speed
+        self._backup = backup
+        self._clips = clips
+        self._timeout = timeout
+
+    def _key(self, text: str, emotion: Optional[str]) -> str:
+        return Clips.key("local", self._voice, str(self._speed), *map(str, shift(emotion)), text)
+
+    async def _make(
+        self, text: str, words: List[List[int]], emotion: Optional[str]
+    ) -> Optional[bytes]:
+        faster, higher = shift(emotion)
+        speed = self._speed * (1 + faster / 100)
+        # If the reply is dropped, sentences still in the queue go with it.
+        audio, timing = await asyncio.get_running_loop().run_in_executor(
+            self._speaker.worker, self._speaker.say, text, self._voice, speed, higher
+        )
+        words.extend(timing)
+        return audio
+
+    async def synthesize(
+        self,
+        text: str,
+        words: Optional[List[List[int]]] = None,
+        emotion: Optional[str] = None,
+    ) -> Optional[bytes]:
+        recorded = self._recorded(text, words, emotion)
+        if recorded is not None:
+            return recorded
+        try:
+            timing: List[List[int]] = []
+            audio = await asyncio.wait_for(
+                self._make(text, timing, emotion), timeout=self._timeout
+            )
+        except Exception as exc:  # noqa: BLE001 - voice must never kill a turn
+            logger.warning(
+                "the voice on this PC failed (%s); using the online one",
+                str(exc) or type(exc).__name__,
+            )
+            if self._backup is None:
+                return None
+            return await self._backup.synthesize(text, words, emotion)
+        if words is not None:
+            words.extend(timing)
+        return audio
+
+
 class FakeTts(TtsEngine):
     """Deterministic engine for tests."""
 
@@ -297,7 +386,9 @@ class FakeTts(TtsEngine):
 def tts_mode(settings: Settings) -> str:
     """What session.ready reports: 'server' or 'device'."""
     kind = settings.tts_provider.strip().lower()
-    if kind == "edge" and _EDGE_AVAILABLE:
+    if kind in ("auto", "local") and get_speaker(settings) is not None:
+        return "server"
+    if kind in ("auto", "local", "edge") and _EDGE_AVAILABLE:
         return "server"
     if kind == "fake":
         return "server"
@@ -310,6 +401,17 @@ def build_tts(
     character = character or get_character(None)
     tuned = character.id == "vyra"  # .env overrides apply to her alone
     kind = settings.tts_provider.strip().lower()
+    if kind in ("auto", "local"):
+        speaker = get_speaker(settings)
+        online = settings.model_copy(update={"tts_provider": "edge"})
+        if speaker is None:
+            return build_tts(online, character)
+        return LocalTts(
+            speaker,
+            character,
+            backup=build_tts(online, character) if _EDGE_AVAILABLE else None,
+            clips=Clips(CLIPS) if settings.quick_openers else None,
+        )
     if kind == "edge":
         if not _EDGE_AVAILABLE:
             logger.warning(
@@ -332,6 +434,12 @@ def build_tts(
 
 async def record_openers(settings: Settings) -> None:
     """Once, a few minutes of quiet work: everyone's opening words."""
+    speaker = get_speaker(settings) if tts_mode(settings) == "server" else None
+    if speaker is not None and settings.tts_provider.strip().lower() in ("auto", "local"):
+        try:
+            await asyncio.get_running_loop().run_in_executor(speaker.worker, speaker.load)
+        except Exception as exc:  # noqa: BLE001 - the online voices remain
+            logger.error("the voices on this PC did not load: %s", exc)
     for character in CHARACTERS.values():
         engine = build_tts(settings, character)
         if engine is None:
