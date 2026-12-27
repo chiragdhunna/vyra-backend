@@ -61,6 +61,8 @@ def test_tags_are_never_spoken():
     [("That is really sad to hear. [emotion: sad]", "sad"),
      ("That is really sad to hear. [sad]", "sad"),
      ("[sad] That is really sad to hear.", "sad"),
+     ("[sad: caring] That is really sad to hear.", "caring"),
+     ("[yep: excited] That is really sad to hear.", "excited"),
      ("<think>hmm. what now.</think>That is really sad to hear.", None),
      ("That is really sad to hear. [emotion: sa", None)],
 )

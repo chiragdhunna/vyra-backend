@@ -386,13 +386,13 @@ class RealtimeSession:
         await self._judge_hold(now)
 
     def _they_finished(self, pcm: bytes, now: float) -> None:
-        self._quiet_since = now - self._pause_ms / 1000
+        quiet_since = now - self._pause_ms / 1000
         # Transcribing takes a moment. Doing it here would hold up everything
         # else the phone is saying meanwhile.
         if self._utterances.full():
             self._utterances.get_nowait()
         self._utterances.put_nowait(
-            (pcm, self._said_meanwhile(), self._take_early(), now)
+            (pcm, self._said_meanwhile(), self._take_early(), quiet_since)
         )
 
     def _sounds_finished(self) -> bool:
@@ -845,6 +845,7 @@ class RealtimeSession:
             and self._being_heard()
             and ended < self._playing_since
         )
+        self._quiet_since = ended
         if (before_us or self._reply_is_near()) and not _WAIT.match(text):
             await self._keep_for_later(text, typed)
             return
